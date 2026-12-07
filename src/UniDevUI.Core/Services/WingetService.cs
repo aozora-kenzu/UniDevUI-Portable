@@ -1,0 +1,1187 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using Microsoft.Win32;
+using UniDevUI.Core.Models;
+
+namespace UniDevUI.Core.Services;
+
+public static class WingetService
+{
+    private const string WingetMsixBundleUrl =
+        "https://github.com/microsoft/winget-cli/releases/latest/download/Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle";
+
+    private sealed record AliasRule(string[] Prefixes, string Publisher = "");
+
+    private static readonly Dictionary<string, AliasRule> AliasRulesByKey = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["firefox"] = new(["mozilla firefox"], "mozilla"),
+        ["mozilla.firefox"] = new(["mozilla firefox"], "mozilla"),
+        ["chrome"] = new(["google chrome"], "google"),
+        ["google.chrome"] = new(["google chrome"], "google"),
+        ["brave"] = new(["brave"], "brave"),
+        ["brave.brave"] = new(["brave"], "brave"),
+        ["nanazip"] = new(["nanazip"]),
+        ["m2team.nanazip"] = new(["nanazip"]),
+        ["winrar"] = new(["winrar"]),
+        ["rarlab.winrar"] = new(["winrar"]),
+        ["revo"] = new(["revo uninstaller"], "revo"),
+        ["revouninstaller.revouninstaller"] = new(["revo uninstaller"], "revo"),
+        ["lightshot"] = new(["lightshot"], "skillbrains"),
+        ["skillbrains.lightshot"] = new(["lightshot"], "skillbrains"),
+        ["stirlingpdf"] = new(["stirling-pdf", "stirling pdf"]),
+        ["stirlingtools.stirlingpdf"] = new(["stirling-pdf", "stirling pdf"]),
+        ["powershell7"] = new(["powershell 7", "powershell-7"], "microsoft"),
+        ["microsoft.powershell"] = new(["powershell 7", "powershell-7"], "microsoft"),
+        ["windowsterminal"] = new(["windows terminal"]),
+        ["microsoft.windowsterminal"] = new(["windows terminal"]),
+        ["notepadpp"] = new(["notepad++"], "notepad++"),
+        ["notepad++.notepad++"] = new(["notepad++"], "notepad++"),
+        ["emeditor"] = new(["emeditor"], "emurasoft"),
+        ["emurasoft.emeditor"] = new(["emeditor"], "emurasoft"),
+        ["sublimetext"] = new(["sublime text"], "sublime"),
+        ["sublimehq.sublimetext.4"] = new(["sublime text"], "sublime"),
+        ["vscode"] = new(["microsoft visual studio code"], "microsoft"),
+        ["microsoft.visualstudiocode"] = new(["microsoft visual studio code"], "microsoft"),
+        ["antigravity"] = new(["antigravity"], "google"),
+        ["google.antigravity"] = new(["antigravity"], "google"),
+        ["laragon"] = new(["laragon"]),
+        ["lengockhoa.laragon"] = new(["laragon"]),
+        ["vlc"] = new(["vlc media player"], "videolan"),
+        ["videolan.vlc"] = new(["vlc media player"], "videolan"),
+        ["vcredist"] = new(["microsoft visual c++ 2015", "microsoft visual c++ v14 redistributable (x64)"], "microsoft"),
+        ["microsoft.vcredist.2015+.x64"] = new(["microsoft visual c++ 2015", "microsoft visual c++ v14 redistributable (x64)"], "microsoft"),
+        ["libreoffice"] = new(["libreoffice"], "document foundation"),
+        ["thedocumentfoundation.libreoffice"] = new(["libreoffice"], "document foundation"),
+        ["whatsapp"] = new(["whatsapp"]),
+        ["9nksqgp7f2nh"] = new(["whatsapp"]),
+        ["telegram"] = new(["telegram desktop"], "telegram"),
+        ["telegram.telegramdesktop"] = new(["telegram desktop"], "telegram"),
+        ["discord"] = new(["discord"], "discord"),
+        ["discord.discord"] = new(["discord"], "discord"),
+        ["thunderbird"] = new(["mozilla thunderbird"], "mozilla"),
+        ["mozilla.thunderbird"] = new(["mozilla thunderbird"], "mozilla"),
+        ["googledrive"] = new(["google drive"], "google"),
+        ["google.googledrive"] = new(["google drive"], "google"),
+        ["idm"] = new(["internet download manager"], "tonec"),
+        ["tonec.internetdownloadmanager"] = new(["internet download manager"], "tonec"),
+        ["xdm"] = new(["xtreme download manager"]),
+        ["subhra74.xtremedownloadmanager"] = new(["xtreme download manager"]),
+        ["fdm"] = new(["free download manager"], "softdeluxe"),
+        ["softdeluxe.freedownloadmanager"] = new(["free download manager"], "softdeluxe"),
+    };
+
+    private static readonly string[] ChannelMarkers =
+    [
+        "beta",
+        "canary",
+        "nightly",
+        "insiders",
+        "esr",
+        "developer edition",
+        "maintenance service",
+        "helper",
+        "updater",
+    ];
+
+    private static readonly ConcurrentDictionary<string, PackageDetails> DetailsCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static async Task<WingetEnvStatus> CheckEnvironmentAsync(CancellationToken ct = default)
+    {
+        var isAdmin = ToolsService.IsProcessElevated();
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            return new WingetEnvStatus(false, string.Empty, string.Empty, isAdmin);
+        }
+
+        var ver = string.Empty;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+            var (exitCode, stdout, _) = await RunUtf8CaptureAsync(exe, ["--version"], timeoutCts.Token).ConfigureAwait(false);
+            if (exitCode == 0)
+            {
+                ver = stdout.Trim();
+            }
+        }
+        catch
+        {
+            // Ignore transient version check errors.
+        }
+
+        return new WingetEnvStatus(true, ver, exe, isAdmin);
+    }
+
+    public static void RestartAsAdmin()
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exe))
+        {
+            throw new InvalidOperationException("Cannot resolve current executable path.");
+        }
+
+        Process.Start(new ProcessStartInfo(exe)
+        {
+            Arguments = "--elevated-wait",
+            UseShellExecute = true,
+            Verb = "runas",
+            WorkingDirectory = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
+        });
+    }
+
+    public static async Task InstallWingetAsync(
+        string cacheDir,
+        BiLogger? log,
+        Action<ProgressEvent>? onProgress,
+        CancellationToken ct = default)
+    {
+        log?.Invoke("INFO",
+            "Downloading official Microsoft App Installer (winget) bundle...",
+            "Mengunduh paket resmi Microsoft App Installer (winget)...");
+
+        var bundlePath = await ArchiveService.DownloadFileAsync(
+            WingetMsixBundleUrl,
+            cacheDir,
+            onProgress,
+            log,
+            ct).ConfigureAwait(false);
+
+        var psCmd = $"Add-AppxPackage -Path '{bundlePath.Replace("'", "''")}'";
+        log?.Invoke("CMD",
+            "powershell Add-AppxPackage Microsoft.DesktopAppInstaller.msixbundle",
+            "powershell Add-AppxPackage Microsoft.DesktopAppInstaller.msixbundle");
+
+        await ToolsService.RunStreamingCommandAsync(
+            "powershell.exe",
+            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psCmd],
+            null,
+            log,
+            ct).ConfigureAwait(false);
+    }
+
+    public static async Task<(Dictionary<string, WingetTableRow> ById, Dictionary<string, WingetTableRow> ByName, List<WingetTableRow> Rows)>
+        QueryInstalledEntriesAsync(CancellationToken ct = default)
+    {
+        var byId = new Dictionary<string, WingetTableRow>(StringComparer.OrdinalIgnoreCase);
+        var byName = new Dictionary<string, WingetTableRow>(StringComparer.OrdinalIgnoreCase);
+
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            return (byId, byName, []);
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
+
+        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, ["list", "--accept-source-agreements"], timeoutCts.Token).ConfigureAwait(false);
+        var rows = ParseWingetTable(stdout + "\n" + stderr);
+        if (rows.Count == 0 && exitCode != 0)
+        {
+            return (byId, byName, []);
+        }
+
+        foreach (var r in rows)
+        {
+            var idKey = r.Id.Trim();
+            if (!string.IsNullOrEmpty(idKey))
+            {
+                if (!byId.TryGetValue(idKey, out var existing) ||
+                    (string.IsNullOrEmpty(existing.Available) && !string.IsNullOrEmpty(r.Available)))
+                {
+                    byId[idKey] = r;
+                }
+            }
+
+            var nameKey = r.Name.Trim();
+            if (!string.IsNullOrEmpty(nameKey))
+            {
+                byName.TryAdd(nameKey, r);
+            }
+        }
+
+        return (byId, byName, rows);
+    }
+
+    public static async Task<List<WingetTableRow>> SearchWingetAsync(string query, CancellationToken ct = default)
+    {
+        var q = (query ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(q))
+        {
+            return [];
+        }
+
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            throw new FileNotFoundException("winget.exe not found");
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
+
+        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(
+            exe,
+            ["search", q, "--accept-source-agreements"],
+            timeoutCts.Token).ConfigureAwait(false);
+
+        var combined = stdout + "\n" + stderr;
+        var rows = ParseWingetTable(combined);
+        if (rows.Count == 0 && exitCode != 0)
+        {
+            var cleaned = CleanTerminalFrames(combined);
+            if (cleaned.Contains("no package found", StringComparison.OrdinalIgnoreCase))
+            {
+                return [];
+            }
+            throw new InvalidOperationException($"winget search error (exit {exitCode})");
+        }
+
+        if (rows.Count > 30)
+        {
+            rows.RemoveRange(30, rows.Count - 30);
+        }
+        return rows;
+    }
+
+    public static async Task RunEssentialActionAsync(
+        EssentialApp app,
+        string mode,
+        string? version,
+        long expectedSize,
+        BiLogger? log,
+        Action<ProgressEvent>? onProgress,
+        CancellationToken ct = default)
+    {
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            throw new FileNotFoundException("winget.exe is not installed on this Windows system");
+        }
+
+        var normMode = (mode ?? "install").Trim().ToLowerInvariant();
+        var args = normMode switch
+        {
+            "update" => new List<string> { "upgrade", "--id", app.WingetId, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements" },
+            "uninstall" => new List<string> { "uninstall", "--id", app.WingetId, "-e", "--silent", "--accept-source-agreements" },
+            "fix" => new List<string> { "install", "--id", app.WingetId, "-e", "--force", "--silent", "--accept-package-agreements", "--accept-source-agreements" },
+            _ => new List<string> { "install", "--id", app.WingetId, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements" },
+        };
+
+        if (!string.IsNullOrWhiteSpace(app.Source))
+        {
+            args.AddRange(["--source", app.Source.Trim()]);
+        }
+        if (normMode is not ("update" or "uninstall") &&
+            !string.IsNullOrWhiteSpace(version) &&
+            !string.Equals(version.Trim(), "latest", StringComparison.OrdinalIgnoreCase))
+        {
+            args.AddRange(["-v", version.Trim()]);
+        }
+
+        var cmdLine = "winget " + string.Join(' ', args);
+        log?.Invoke("CMD", cmdLine, cmdLine);
+
+        try
+        {
+            await ExecWingetActionAsync(exe, args, app.Name, expectedSize, log, onProgress, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (normMode == "update" && IsWingetNoInstalledMatchError(ex))
+        {
+            var fallbackArgs = new List<string> { "install" };
+            fallbackArgs.AddRange(args.Skip(1));
+            var fbCmd = "winget " + string.Join(' ', fallbackArgs);
+            log?.Invoke("WARN",
+                $"{app.Name} not linked in Winget upgrade index (0x8a150014), switching to winget install...",
+                $"{app.Name} tidak tertaut di indeks upgrade Winget (0x8a150014), beralih ke winget install...");
+            log?.Invoke("CMD", fbCmd, fbCmd);
+            await ExecWingetActionAsync(exe, fallbackArgs, app.Name, expectedSize, log, onProgress, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ExecWingetActionAsync(
+        string exe,
+        IReadOnlyList<string> args,
+        string detailName,
+        long expectedSize,
+        BiLogger? log,
+        Action<ProgressEvent>? onProgress,
+        CancellationToken ct)
+    {
+        if (onProgress is not null)
+        {
+            try
+            {
+                await ConPtyRunner.RunWithConPtyAsync(detailName, expectedSize, log, onProgress, exe, args, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (ConPtyLaunchException)
+            {
+                // Fall back to standard pipe streaming if ConPTY creation failed.
+            }
+        }
+
+        await RunWingetStreamingAsync(exe, args, log, ct).ConfigureAwait(false);
+    }
+
+    private static async Task RunWingetStreamingAsync(string exe, IReadOnlyList<string> args, BiLogger? log, CancellationToken ct)
+    {
+        var si = new ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args)
+        {
+            si.ArgumentList.Add(a);
+        }
+
+        using var proc = new Process { StartInfo = si };
+        if (!proc.Start())
+        {
+            throw new InvalidOperationException($"Failed starting {Path.GetFileName(exe)}");
+        }
+
+        async Task PumpAsync(StreamReader reader, string level)
+        {
+            while (true)
+            {
+                var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                if (line is null) break;
+                var crIdx = line.LastIndexOf('\r');
+                var cleaned = (crIdx >= 0 ? line[(crIdx + 1)..] : line).Trim();
+                if (ConPtyRunner.IsMeaningfulWingetLine(cleaned))
+                {
+                    log?.Invoke(level, cleaned, cleaned);
+                }
+            }
+        }
+
+        var t1 = PumpAsync(proc.StandardOutput, "STDOUT");
+        var t2 = PumpAsync(proc.StandardError, "STDERR");
+
+        try
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            await Task.WhenAll(t1, t2).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+
+        if (proc.ExitCode != 0)
+        {
+            throw new WingetExitException(proc.ExitCode, $"winget exited with code {proc.ExitCode} (0x{unchecked((uint)proc.ExitCode):X})");
+        }
+    }
+
+    public static bool IsWingetNoInstalledMatchError(Exception? ex)
+    {
+        if (ex is null) return false;
+        if (ex is WingetExitException wex && unchecked((uint)wex.ExitCode) == 0x8A150014)
+        {
+            return true;
+        }
+        var upper = ex.Message.ToUpperInvariant();
+        return upper.Contains("8A150014", StringComparison.Ordinal) ||
+               upper.Contains("-1978335212", StringComparison.Ordinal) ||
+               upper.Contains("2316632084", StringComparison.Ordinal);
+    }
+
+    public static List<WingetTableRow> ParseWingetTable(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return [];
+        }
+
+        var rawLines = raw.Replace("\r\n", "\n").Split('\n');
+        var lines = new List<string>(rawLines.Length);
+        foreach (var rl in rawLines)
+        {
+            var crIdx = rl.LastIndexOf('\r');
+            lines.Add(crIdx >= 0 ? rl[(crIdx + 1)..] : rl);
+        }
+
+        var headerIdx = -1;
+        List<(string Name, int Start)>? cols = null;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.StartsWith("Name", StringComparison.Ordinal) &&
+                trimmed.Contains("Id", StringComparison.Ordinal) &&
+                trimmed.Contains("Version", StringComparison.Ordinal))
+            {
+                if (i + 1 < lines.Count && lines[i + 1].Trim().StartsWith("---", StringComparison.Ordinal))
+                {
+                    headerIdx = i;
+                    cols = DetectColumns(lines[i]);
+                    break;
+                }
+            }
+        }
+
+        if (headerIdx < 0 || cols is null || cols.Count < 3)
+        {
+            return [];
+        }
+
+        var rows = new List<WingetTableRow>();
+        for (var i = headerIdx + 2; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            var trimmed = line.Trim();
+            if (string.IsNullOrEmpty(trimmed) ||
+                trimmed.EndsWith("upgrades available.", StringComparison.OrdinalIgnoreCase) ||
+                (trimmed.StartsWith('<') && trimmed.Contains("truncated", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+            var row = SliceRowByColumns(line, cols);
+            if (!string.IsNullOrEmpty(row.Id) && !string.IsNullOrEmpty(row.Name))
+            {
+                rows.Add(row);
+            }
+        }
+        return rows;
+    }
+
+    private static List<(string Name, int Start)> DetectColumns(string headerLine)
+    {
+        string[] candidates = ["Name", "Id", "Version", "Available", "Match", "Source"];
+        var cols = new List<(string Name, int Start)>(candidates.Length);
+        foreach (var colName in candidates)
+        {
+            var idx = FindColumnHeaderIndex(headerLine, colName);
+            if (idx >= 0)
+            {
+                cols.Add((colName, idx));
+            }
+        }
+        return cols;
+    }
+
+    private static int FindColumnHeaderIndex(string line, string header)
+    {
+        var offset = 0;
+        while (true)
+        {
+            var pos = line.IndexOf(header, offset, StringComparison.Ordinal);
+            if (pos < 0)
+            {
+                return -1;
+            }
+            var leftOk = pos == 0 || line[pos - 1] == ' ';
+            var end = pos + header.Length;
+            var rightOk = end == line.Length || line[end] == ' ';
+            if (leftOk && rightOk)
+            {
+                return pos;
+            }
+            offset = pos + header.Length;
+        }
+    }
+
+    private static WingetTableRow SliceRowByColumns(string line, List<(string Name, int Start)> cols)
+    {
+        var row = new WingetTableRow();
+        for (var i = 0; i < cols.Count; i++)
+        {
+            var (name, start) = cols[i];
+            if (start >= line.Length)
+            {
+                continue;
+            }
+            var end = line.Length;
+            if (i + 1 < cols.Count && cols[i + 1].Start < end)
+            {
+                end = cols[i + 1].Start;
+            }
+            var val = line[start..end].Trim();
+            switch (name)
+            {
+                case "Name": row.Name = val; break;
+                case "Id": row.Id = val; break;
+                case "Version": row.Version = val; break;
+                case "Available": row.Available = val; break;
+                case "Match": row.Match = val; break;
+                case "Source": row.Source = val; break;
+            }
+        }
+        return row;
+    }
+
+    public static bool IsManageableWingetId(string? id)
+    {
+        var trimmed = (id ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return false;
+        }
+        return !trimmed.StartsWith(@"ARP\", StringComparison.OrdinalIgnoreCase) &&
+               !trimmed.StartsWith(@"MSIX\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static async Task WingetPinAddAsync(string wingetId, string? source, BiLogger? log, CancellationToken ct = default)
+    {
+        if (!IsManageableWingetId(wingetId))
+        {
+            return;
+        }
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            throw new FileNotFoundException("winget.exe not found");
+        }
+
+        var args = new List<string> { "pin", "add", "--id", wingetId.Trim(), "-e", "--blocking", "--accept-source-agreements" };
+        var src = (source ?? string.Empty).Trim().ToLowerInvariant();
+        if (src is "winget" or "msstore")
+        {
+            args.AddRange(["--source", src]);
+        }
+
+        var cmdStr = "winget " + string.Join(' ', args);
+        log?.Invoke("CMD", cmdStr, cmdStr);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, args, timeoutCts.Token).ConfigureAwait(false);
+        if (exitCode != 0)
+        {
+            var txt = CleanTerminalFrames(stdout + "\n" + stderr);
+            if (txt.Contains("already", StringComparison.OrdinalIgnoreCase) &&
+                txt.Contains("pin", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            throw new InvalidOperationException($"winget pin add failed ({exitCode}): {txt}");
+        }
+    }
+
+    public static async Task WingetPinRemoveAsync(string wingetId, string? source, BiLogger? log, CancellationToken ct = default)
+    {
+        if (!IsManageableWingetId(wingetId))
+        {
+            return;
+        }
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            throw new FileNotFoundException("winget.exe not found");
+        }
+
+        var args = new List<string> { "pin", "remove", "--id", wingetId.Trim(), "-e", "--accept-source-agreements" };
+        var src = (source ?? string.Empty).Trim().ToLowerInvariant();
+        if (src is "winget" or "msstore")
+        {
+            args.AddRange(["--source", src]);
+        }
+
+        var cmdStr = "winget " + string.Join(' ', args);
+        log?.Invoke("CMD", cmdStr, cmdStr);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, args, timeoutCts.Token).ConfigureAwait(false);
+        if (exitCode != 0)
+        {
+            var txt = CleanTerminalFrames(stdout + "\n" + stderr);
+            if (txt.Contains("not pinned", StringComparison.OrdinalIgnoreCase) ||
+                txt.Contains("no pin", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            throw new InvalidOperationException($"winget pin remove failed ({exitCode}): {txt}");
+        }
+    }
+
+    public static async Task<PackageDetails> ShowPackageDetailsAsync(
+        string wingetId,
+        string? source,
+        bool probeInstallerSize = true,
+        CancellationToken ct = default)
+    {
+        var id = (wingetId ?? string.Empty).Trim();
+        var src = (source ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(id))
+        {
+            throw new ArgumentException("Empty winget ID.", nameof(wingetId));
+        }
+
+        var cacheKey = $"{id.ToLowerInvariant()}|{src}";
+        if (DetailsCache.TryGetValue(cacheKey, out var cached))
+        {
+            if (probeInstallerSize && !string.IsNullOrEmpty(cached.InstallerUrl) && cached.InstallerSize <= 0)
+            {
+                cached.InstallerSize = await SizeProbeService.ProbeUrlSizeAsync(cached.InstallerUrl, ct).ConfigureAwait(false);
+            }
+            return cached;
+        }
+
+        var exe = ToolsService.FindWingetExe();
+        if (string.IsNullOrEmpty(exe))
+        {
+            throw new FileNotFoundException("winget.exe not found");
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+        var args = new List<string> { "show", "--id", id, "-e", "--accept-source-agreements" };
+        if (src is "winget" or "msstore")
+        {
+            args.AddRange(["--source", src]);
+        }
+
+        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, args, timeoutCts.Token).ConfigureAwait(false);
+        var rawText = stdout + "\n" + stderr;
+        if (exitCode != 0 && !rawText.Contains("Found ", StringComparison.Ordinal) && !string.IsNullOrEmpty(src))
+        {
+            var (exit2, out2, err2) = await RunUtf8CaptureAsync(
+                exe,
+                ["show", "--id", id, "-e", "--accept-source-agreements"],
+                timeoutCts.Token).ConfigureAwait(false);
+            if (exit2 == 0)
+            {
+                rawText = out2 + "\n" + err2;
+                exitCode = 0;
+            }
+        }
+
+        var det = ParseWingetShowOutput(rawText, id, src);
+        if (!det.Loaded && exitCode != 0)
+        {
+            throw new InvalidOperationException($"winget show failed for {id} (exit {exitCode})");
+        }
+
+        if (probeInstallerSize && !string.IsNullOrEmpty(det.InstallerUrl))
+        {
+            det.InstallerSize = await SizeProbeService.ProbeUrlSizeAsync(det.InstallerUrl, ct).ConfigureAwait(false);
+        }
+        if (string.IsNullOrEmpty(det.IconUrl))
+        {
+            det.IconUrl = IconDatabaseService.Default.Lookup("winget", det.Id, det.Name).Icon;
+        }
+
+        DetailsCache[cacheKey] = det;
+        return det;
+    }
+
+    public static PackageDetails ParseWingetShowOutput(string? raw, string fallbackId, string fallbackSource)
+    {
+        var det = new PackageDetails
+        {
+            Manager = "winget",
+            Id = fallbackId,
+            Source = fallbackSource,
+        };
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return det;
+        }
+
+        var lines = raw.Replace("\r\n", "\n").Split('\n');
+        var section = string.Empty;
+        var descLines = new List<string>();
+
+        foreach (var lineItem in lines)
+        {
+            var rawLine = lineItem;
+            var crIdx = rawLine.LastIndexOf('\r');
+            if (crIdx >= 0)
+            {
+                rawLine = rawLine[(crIdx + 1)..];
+            }
+            var trimmed = rawLine.Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                if (section == "description" && descLines.Count > 0)
+                {
+                    descLines.Add(string.Empty);
+                }
+                continue;
+            }
+
+            if (trimmed.StartsWith("Found ", StringComparison.Ordinal))
+            {
+                det.Loaded = true;
+                var rest = trimmed["Found ".Length..];
+                var lb = rest.LastIndexOf('[');
+                if (lb >= 0 && rest.EndsWith(']'))
+                {
+                    var parsedId = rest[(lb + 1)..^1].Trim();
+                    if (!string.IsNullOrEmpty(parsedId))
+                    {
+                        det.Id = parsedId;
+                    }
+                    det.Name = rest[..lb].Trim();
+                }
+                else
+                {
+                    det.Name = rest.Trim();
+                }
+                continue;
+            }
+
+            var isIndented = rawLine.StartsWith(' ') || rawLine.StartsWith('\t');
+            if (isIndented)
+            {
+                switch (section)
+                {
+                    case "description":
+                        descLines.Add(trimmed);
+                        continue;
+                    case "tags":
+                        det.Tags.Add(trimmed);
+                        continue;
+                    case "release_notes":
+                        continue;
+                    case "installer":
+                        if (TrySplitKv(trimmed, out var ik, out var iv))
+                        {
+                            AssignInstallerField(det, ik, iv);
+                        }
+                        continue;
+                    case "agreements":
+                    case "documentation":
+                        if (TrySplitKv(trimmed, out var ak, out var av) &&
+                            string.Equals(ak, "Category", StringComparison.OrdinalIgnoreCase) &&
+                            det.InstallerType == "msstore" &&
+                            det.Tags.Count == 0)
+                        {
+                            det.Tags.Add(av);
+                        }
+                        continue;
+                }
+            }
+
+            section = string.Empty;
+            if (!TrySplitKv(trimmed, out var key, out var val))
+            {
+                continue;
+            }
+            det.Loaded = true;
+
+            switch (key.ToLowerInvariant())
+            {
+                case "version": det.Version = val; break;
+                case "publisher": det.Publisher = val; break;
+                case "publisher url": det.PublisherUrl = val; break;
+                case "author": det.Author = val; break;
+                case "moniker": det.Moniker = val; break;
+                case "homepage": det.Homepage = val; break;
+                case "license": det.License = val; break;
+                case "license url": det.LicenseUrl = val; break;
+                case "release notes url": det.ReleaseNotesUrl = val; break;
+                case "release date": det.ReleaseDate = val; break;
+                case "description":
+                    section = "description";
+                    if (!string.IsNullOrEmpty(val))
+                    {
+                        descLines.Add(val);
+                    }
+                    break;
+                case "tags":
+                    section = "tags";
+                    break;
+                case "release notes":
+                    section = "release_notes";
+                    break;
+                case "installer":
+                    section = "installer";
+                    break;
+                case "documentation":
+                    section = "documentation";
+                    break;
+                case "agreements":
+                    section = "agreements";
+                    break;
+            }
+        }
+
+        det.Description = string.Join("\n", descLines).Trim();
+        if (string.IsNullOrEmpty(det.Source))
+        {
+            det.Source = det.InstallerType == "msstore" ? "msstore" : "winget";
+        }
+        return det;
+    }
+
+    private static bool TrySplitKv(string line, out string key, out string val)
+    {
+        var colon = line.IndexOf(':');
+        if (colon <= 0)
+        {
+            key = string.Empty;
+            val = string.Empty;
+            return false;
+        }
+        key = line[..colon].Trim();
+        val = line[(colon + 1)..].Trim();
+        return true;
+    }
+
+    private static void AssignInstallerField(PackageDetails det, string key, string val)
+    {
+        switch (key.ToLowerInvariant())
+        {
+            case "installer type": det.InstallerType = val; break;
+            case "installer url": det.InstallerUrl = val; break;
+            case "installer sha256": det.InstallerSha256 = val; break;
+            case "release date": det.ReleaseDate = val; break;
+            case "release notes url":
+                if (string.IsNullOrEmpty(det.ReleaseNotesUrl))
+                {
+                    det.ReleaseNotesUrl = val;
+                }
+                break;
+        }
+    }
+
+    public static List<RegistryAppEntry> QueryRegistryUninstallApps()
+    {
+        (RegistryKey Root, string Path)[] locations =
+        [
+            (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ];
+
+        var entries = new List<RegistryAppEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (root, path) in locations)
+        {
+            try
+            {
+                using var k = root.OpenSubKey(path, writable: false);
+                if (k is null) continue;
+                foreach (var subName in k.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var sk = k.OpenSubKey(subName, writable: false);
+                        if (sk is null) continue;
+                        if (sk.GetValue("SystemComponent") is int sysComp && sysComp == 1)
+                        {
+                            continue;
+                        }
+                        var dispName = (sk.GetValue("DisplayName") as string)?.Trim();
+                        if (string.IsNullOrWhiteSpace(dispName))
+                        {
+                            continue;
+                        }
+                        var dispVer = CleanInstalledVersion(sk.GetValue("DisplayVersion") as string);
+                        var pub = (sk.GetValue("Publisher") as string)?.Trim() ?? string.Empty;
+                        var dedupKey = $"{dispName}|{dispVer}";
+                        if (seen.Add(dedupKey))
+                        {
+                            entries.Add(new RegistryAppEntry(dispName, dispVer, pub));
+                        }
+                    }
+                    catch
+                    {
+                        // Skip unreadable subkey.
+                    }
+                }
+            }
+            catch
+            {
+                // Skip inaccessible registry hive.
+            }
+        }
+
+        return entries;
+    }
+
+    public static string CleanInstalledVersion(string? raw)
+    {
+        var v = (raw ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(v) || string.Equals(v, "unknown", StringComparison.OrdinalIgnoreCase) || v == "-")
+        {
+            return string.Empty;
+        }
+        return v;
+    }
+
+    public static InstallMatch MatchInstalledEssential(
+        EssentialApp item,
+        IReadOnlyDictionary<string, WingetTableRow> byId,
+        IReadOnlyList<RegistryAppEntry> regApps,
+        IReadOnlyList<WingetTableRow> wingetRows)
+    {
+        var wingetKey = (item.WingetId ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(wingetKey) && byId.TryGetValue(wingetKey, out var row))
+        {
+            return new InstallMatch(
+                Installed: true,
+                InstalledVer: CleanInstalledVersion(row.Version),
+                AvailableVer: row.Available.Trim(),
+                ExactWinget: true,
+                MatchedVia: "winget");
+        }
+
+        var rule = BuildAliasRule(item);
+        var bestVer = string.Empty;
+        var foundReg = false;
+        foreach (var entry in regApps)
+        {
+            if (MatchesCandidateName(entry.DisplayName, entry.Publisher, item.Name, rule))
+            {
+                if (!foundReg || (string.IsNullOrEmpty(bestVer) && !string.IsNullOrEmpty(entry.DisplayVersion)))
+                {
+                    bestVer = entry.DisplayVersion;
+                }
+                foundReg = true;
+            }
+        }
+
+        if (foundReg)
+        {
+            if (string.IsNullOrEmpty(bestVer))
+            {
+                foreach (var wRow in wingetRows)
+                {
+                    if (MatchesCandidateName(wRow.Name, string.Empty, item.Name, rule))
+                    {
+                        var v = CleanInstalledVersion(wRow.Version);
+                        if (!string.IsNullOrEmpty(v))
+                        {
+                            bestVer = v;
+                            break;
+                        }
+                    }
+                }
+            }
+            return new InstallMatch(true, bestVer, string.Empty, false, "registry");
+        }
+
+        foreach (var wRow in wingetRows)
+        {
+            if (MatchesCandidateName(wRow.Name, string.Empty, item.Name, rule))
+            {
+                return new InstallMatch(
+                    Installed: true,
+                    InstalledVer: CleanInstalledVersion(wRow.Version),
+                    AvailableVer: wRow.Available.Trim(),
+                    ExactWinget: false,
+                    MatchedVia: "winget_name");
+            }
+        }
+
+        return new InstallMatch(false, string.Empty, string.Empty, false, string.Empty);
+    }
+
+    public static string DescribeDetectionSource(string via) => via switch
+    {
+        "registry" => "Windows Registry",
+        "winget_name" => "Winget / MSIX",
+        _ => "Winget",
+    };
+
+    public static List<WingetTableRow> AnnotateSearchRowsInstalled(
+        IReadOnlyList<WingetTableRow> rows,
+        IReadOnlyDictionary<string, WingetTableRow> byId,
+        IReadOnlyList<RegistryAppEntry> regApps,
+        IReadOnlyList<WingetTableRow> wingetRows,
+        IReadOnlyDictionary<string, IgnoredApp> ignoredMap)
+    {
+        var output = new List<WingetTableRow>(rows.Count);
+        foreach (var srcRow in rows)
+        {
+            var r = new WingetTableRow
+            {
+                Name = srcRow.Name,
+                Id = srcRow.Id,
+                Version = srcRow.Version,
+                Available = srcRow.Available,
+                Match = srcRow.Match,
+                Source = srcRow.Source,
+                IconUrl = !string.IsNullOrEmpty(srcRow.IconUrl)
+                    ? srcRow.IconUrl
+                    : IconDatabaseService.Default.Lookup("winget", srcRow.Id, srcRow.Name).Icon,
+            };
+
+            var probe = new EssentialApp
+            {
+                Id = r.Id,
+                Name = r.Name,
+                WingetId = r.Id,
+                Source = r.Source,
+            };
+            var match = MatchInstalledEssential(probe, byId, regApps, wingetRows);
+            if (match.Installed)
+            {
+                r.Installed = true;
+                r.InstalledVer = match.InstalledVer;
+                r.MatchedBy = DescribeDetectionSource(match.MatchedVia);
+
+                ignoredMap.TryGetValue(r.Id.Trim(), out var ignEntry);
+                var candidateAvail = match.AvailableVer.Trim();
+                if (string.IsNullOrEmpty(candidateAvail) &&
+                    !match.ExactWinget &&
+                    !string.IsNullOrEmpty(match.InstalledVer) &&
+                    !string.IsNullOrEmpty(r.Version) &&
+                    PathManagerService.CompareSemver(match.InstalledVer, r.Version) < 0)
+                {
+                    candidateAvail = r.Version.Trim();
+                }
+
+                var (fullIgn, verSkipped) = IgnoredConfigService.EvaluatePolicy(ignEntry, ignEntry is not null, candidateAvail);
+                if (!fullIgn && !verSkipped && !string.IsNullOrEmpty(candidateAvail))
+                {
+                    r.Available = candidateAvail;
+                    r.HasUpdate = true;
+                }
+            }
+            output.Add(r);
+        }
+        return output;
+    }
+
+    private static AliasRule BuildAliasRule(EssentialApp item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.WingetId) && AliasRulesByKey.TryGetValue(item.WingetId.Trim(), out var byWinget))
+        {
+            return byWinget;
+        }
+        if (!string.IsNullOrWhiteSpace(item.Id) && AliasRulesByKey.TryGetValue(item.Id.Trim(), out var byId))
+        {
+            return byId;
+        }
+        return new AliasRule([(item.Name ?? string.Empty).Trim().ToLowerInvariant()]);
+    }
+
+    private static bool MatchesCandidateName(string candName, string candPublisher, string targetName, AliasRule rule)
+    {
+        var cLower = (candName ?? string.Empty).Trim().ToLowerInvariant();
+        var tLower = (targetName ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(cLower))
+        {
+            return false;
+        }
+        if (HasConflictingChannel(cLower, tLower))
+        {
+            return false;
+        }
+        if (tLower.Contains("x64", StringComparison.Ordinal) && cLower.Contains("(x86)", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (!string.IsNullOrEmpty(rule.Publisher) && !string.IsNullOrEmpty(candPublisher))
+        {
+            if (!candPublisher.Contains(rule.Publisher, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        foreach (var pref in rule.Prefixes)
+        {
+            if (string.IsNullOrEmpty(pref))
+            {
+                continue;
+            }
+            if (cLower == pref)
+            {
+                return true;
+            }
+            if (cLower.StartsWith(pref + " ", StringComparison.Ordinal) ||
+                cLower.StartsWith(pref + "-", StringComparison.Ordinal) ||
+                cLower.StartsWith(pref + "(", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasConflictingChannel(string candLower, string targetLower)
+    {
+        foreach (var marker in ChannelMarkers)
+        {
+            if (candLower.Contains(marker, StringComparison.Ordinal) &&
+                !targetLower.Contains(marker, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        foreach (var token in candLower.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token == "dev" && !targetLower.Contains("dev", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string CleanTerminalFrames(string raw)
+    {
+        var lines = raw.Replace("\r\n", "\n").Split('\n');
+        var outLines = new List<string>(lines.Length);
+        foreach (var line in lines)
+        {
+            var crIdx = line.LastIndexOf('\r');
+            var trimmed = (crIdx >= 0 ? line[(crIdx + 1)..] : line).Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                outLines.Add(trimmed);
+            }
+        }
+        return string.Join("\n", outLines);
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunUtf8CaptureAsync(
+        string exe,
+        IReadOnlyList<string> args,
+        CancellationToken ct)
+    {
+        var si = new ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args)
+        {
+            si.ArgumentList.Add(a);
+        }
+
+        using var proc = new Process { StartInfo = si };
+        if (!proc.Start())
+        {
+            return (-1, string.Empty, "Failed to start process");
+        }
+
+        var t1 = proc.StandardOutput.ReadToEndAsync(ct);
+        var t2 = proc.StandardError.ReadToEndAsync(ct);
+
+        try
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+
+        return (proc.ExitCode, await t1.ConfigureAwait(false), await t2.ConfigureAwait(false));
+    }
+}

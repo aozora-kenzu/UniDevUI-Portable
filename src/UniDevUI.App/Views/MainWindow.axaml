@@ -1,0 +1,1810 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:UniDevUI.App.ViewModels"
+        x:Class="UniDevUI.App.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="UniDevUI v2"
+        Icon="/Assets/icon.ico"
+        Width="1280"
+        Height="820"
+        MinWidth="1000"
+        MinHeight="620"
+        WindowStartupLocation="CenterScreen"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1"
+        SystemDecorations="Full"
+        Background="{StaticResource BgAppBrush}">
+
+    <Border BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
+        <Grid RowDefinitions="38,*,26">
+
+            <!-- =========================================================
+                 1. SLIM 38px ZED TITLEBAR (Brand + Breadcrumb + Chrome)
+                 ========================================================= -->
+            <Border Grid.Row="0"
+                    Name="TopbarDragHost"
+                    Background="{StaticResource BgChromeBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,0,0,0"
+                    PointerPressed="OnTopbarPointerPressed">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                        <Border Width="22" Height="22" CornerRadius="5"
+                                Background="{StaticResource AccentBlueSoftBrush}"
+                                BorderBrush="#2A4C7A" BorderThickness="1">
+                            <TextBlock Text="&gt;_" Foreground="{StaticResource AccentBlueBrush}"
+                                       FontWeight="Bold" FontSize="11"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="UniDevUI v2" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="&gt;" FontSize="11.5"
+                                   Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ActiveBreadcrumb}" FontSize="12"
+                                   Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Classes="uni-btn uni-btn-ghost uni-btn-xs"
+                                Command="{Binding ToggleInspectorCommand}"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="{Binding InspectorToggleLabel}" FontSize="11" />
+                        </Button>
+
+                        <Border Background="{StaticResource BgInputBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1" CornerRadius="4" Padding="2" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="1">
+                                <Button Classes="lang-btn"
+                                        Classes.active="{Binding L.IsEnglish}"
+                                        Content="EN"
+                                        Command="{Binding SetLanguageCommand}"
+                                        CommandParameter="en" />
+                                <Button Classes="lang-btn"
+                                        Classes.active="{Binding L.IsIndonesian}"
+                                        Content="ID"
+                                        Command="{Binding SetLanguageCommand}"
+                                        CommandParameter="id" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal" Spacing="0" Margin="2,0,0,0">
+                            <Button Classes="win-ctrl" Content="─" FontSize="11" Click="OnMinimizeClick" />
+                            <Button Classes="win-ctrl" Content="{Binding MaximizeGlyph}" FontSize="11" Click="OnMaximizeClick" />
+                            <Button Classes="win-ctrl win-close" Content="✕" FontSize="11" Click="OnCloseClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- =========================================================
+                 2. 3-COLUMN ZED WORKSPACE: RAIL + MASTER PANE + INSPECTOR
+                 ========================================================= -->
+            <Grid Grid.Row="1" ColumnDefinitions="74,*,Auto">
+
+                <!-- LEFT 74px ACTIVITY RAIL (Icon + Small Label) -->
+                <Border Grid.Column="0"
+                        Background="{StaticResource BgChromeBrush}"
+                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        BorderThickness="0,0,1,0">
+                    <Grid RowDefinitions="*,Auto">
+                        <StackPanel Grid.Row="0" Spacing="1" Margin="0,6">
+                            <!-- Dashboard -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionDashboard}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="dashboard">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
+                                    <TextBlock Text="{Binding L.RailDashboard}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Runtimes -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionRuntimes}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="runtimes">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm0 10a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4zm3-9v2h2V6H7zm0 10v2h2v-2H7z" />
+                                    <TextBlock Text="{Binding L.RailRuntimes}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- CLI & Pkg Managers -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionTools}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="tools">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 5l4 3-4 3v-1.8L9.4 12 7 10.8V9zm5 5h5v1.5h-5V14z" />
+                                    <TextBlock Text="{Binding L.RailTools}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Windows Apps -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionApps}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="apps">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M3 4h8v7H3V4zm10 0h8v7h-8V4zM3 13h8v7H3v-7zm10 0h8v7h-8v-7z" />
+                                    <TextBlock Text="{Binding L.RailWinApps}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Updates (with amber count pill) -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionUpdates}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="updates">
+                                <Grid>
+                                    <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                        <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                                  Data="M12 4a8 8 0 0 1 7.75 6h2.1A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8zm8 8a8 8 0 0 1-7.75 6h-2.1A10 10 0 0 0 22 12h-2zm-9-5v5.4l3.6 2.1.9-1.5-2.7-1.6V7H11z" />
+                                        <TextBlock Text="{Binding L.RailUpdates}" FontSize="10" HorizontalAlignment="Center" />
+                                    </StackPanel>
+                                    <Border Background="{StaticResource AmberBrush}" CornerRadius="7" Padding="4,0.5"
+                                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,8,0"
+                                            IsVisible="{Binding HasUpdatesAvailable}">
+                                        <TextBlock Text="{Binding CountUpdatesAvailable}" FontSize="9.5" FontWeight="Bold" Foreground="#111317" />
+                                    </Border>
+                                </Grid>
+                            </Button>
+
+                            <!-- Unified Search -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionSearch}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="search">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M10.5 3a7.5 7.5 0 1 0 4.7 13.3l4.2 4.2 1.4-1.4-4.2-4.2A7.5 7.5 0 0 0 10.5 3zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z" />
+                                    <TextBlock Text="{Binding L.RailSearch}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- User PATH -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionPath}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="path">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M3 6h6v2H5v8h4v2H3V6zm12 0h6v12h-6v-2h4V8h-4V6zm-6 5h6v2H9v-2z" />
+                                    <TextBlock Text="{Binding L.RailPath}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Activity & Terminal Logs -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionLogs}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="logs">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M4 5h16v2H4V5zm0 4h16v2H4V9zm0 4h12v2H4v-2zm0 4h9v2H4v-2z" />
+                                    <TextBlock Text="{Binding L.RailLogs}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <!-- Bottom Configs & Info Rail Item -->
+                        <Button Grid.Row="1" Classes="rail-item" Classes.active="{Binding IsSectionSettings}"
+                                Margin="0,4,0,8"
+                                Command="{Binding SelectSectionCommand}" CommandParameter="settings">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                          Data="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm9 4.5l-1.9.7c-.2.6-.4 1.2-.8 1.7l.9 1.8-1.9 1.9-1.8-.9c-.5.4-1.1.6-1.7.8L13 21h-2l-.7-1.9c-.6-.2-1.2-.4-1.7-.8l-1.8.9-1.9-1.9.9-1.8c-.4-.5-.6-1.1-.8-1.7L3 13v-2l1.9-.7c.2-.6.4-1.2.8-1.7l-.9-1.8L6.7 4.9l1.8.9c.5-.4 1.1-.6 1.7-.8L11 3h2l.7 1.9c.6.2 1.2.4 1.7.8l1.8-.9 1.9 1.9-.9 1.8c.4.5.6 1.1.8 1.7L21 11v2z" />
+                                <TextBlock Text="{Binding L.RailConfigs}" FontSize="10" HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- CENTER MASTER WORKSPACE PANE -->
+                <Grid Grid.Column="1" RowDefinitions="*,Auto,Auto">
+
+                    <!-- Section Switcher Content Host -->
+                    <Grid Grid.Row="0">
+
+                        <!-- ============================================
+                             VIEW A: DASHBOARD OVERVIEW
+                             ============================================ -->
+                        <ScrollViewer IsVisible="{Binding IsSectionDashboard}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="16" Margin="20,16,22,32">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="{Binding ActiveViewTitle}" FontSize="16" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}" />
+                                        <TextBlock Text="{Binding ActiveViewSubtitle}" FontSize="12"
+                                                   Foreground="{StaticResource TextMutedBrush}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm"
+                                                IsEnabled="{Binding IsNotBusy}"
+                                                Command="{Binding CheckLtsUpdatesCommand}">
+                                            <TextBlock Text="{Binding L.BtnCheckLts}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm"
+                                                IsEnabled="{Binding IsNotBusy}"
+                                                Command="{Binding RefreshWindowsAppsCommand}">
+                                            <TextBlock Text="{Binding L.BtnRefreshCatalog}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- 4-Column KPI Strip -->
+                                <Grid ColumnDefinitions="*,*,*,*">
+                                    <Border Grid.Column="0" Classes="kpi-card" Margin="0,0,8,0">
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="{Binding L.RailRuntimes}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock Text="{Binding ActiveRuntimesRatioText}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource GreenBrush}" />
+                                            <Button Classes="uni-btn uni-btn-ghost uni-btn-xs" HorizontalAlignment="Left"
+                                                    Command="{Binding SelectSectionCommand}" CommandParameter="runtimes">
+                                                <TextBlock Text="Open Runtimes →" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Grid.Column="1" Classes="kpi-card" Margin="4,0,4,0">
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="{Binding L.RailUpdates}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock Text="{Binding CountUpdatesAvailable}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource AmberBrush}" />
+                                            <Button Classes="uni-btn uni-btn-ghost uni-btn-xs" HorizontalAlignment="Left"
+                                                    Command="{Binding SelectSectionCommand}" CommandParameter="updates">
+                                                <TextBlock Text="Review Updates →" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Grid.Column="2" Classes="kpi-card" Margin="4,0,4,0">
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="{Binding L.NavPackageManagers}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock Text="{Binding InstalledPkgMgrRatioText}" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" />
+                                            <Button Classes="uni-btn uni-btn-ghost uni-btn-xs" HorizontalAlignment="Left"
+                                                    Command="{Binding SelectSectionCommand}" CommandParameter="tools">
+                                                <TextBlock Text="CLI &amp; Managers →" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Grid.Column="3" Classes="kpi-card" Margin="8,0,0,0">
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="{Binding L.NavUserPath}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock Text="{Binding PathHealthSummary}" FontSize="13.5" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,4,0,2" />
+                                            <Button Classes="uni-btn uni-btn-ghost uni-btn-xs" HorizontalAlignment="Left"
+                                                    Command="{Binding SelectSectionCommand}" CommandParameter="path">
+                                                <TextBlock Text="Inspect PATH →" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- Quick Environment & Workspace Cards -->
+                                <Grid ColumnDefinitions="*,*">
+                                    <Border Grid.Column="0" Classes="kpi-card" Margin="0,0,6,0">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{Binding L.EnvOutputLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock Text="{Binding OutputDirPath}" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding PickOutputFolderCommand}">
+                                                    <TextBlock Text="{Binding L.BtnChangeFolder}" />
+                                                </Button>
+                                                <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenOutputFolderCommand}">
+                                                    <TextBlock Text="{Binding L.BtnOpenFolder}" />
+                                                </Button>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Grid.Column="1" Classes="kpi-card" Margin="6,0,0,0">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="WINDOWS ENVIRONMENT" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Border Classes="badge-active" IsVisible="{Binding IsWingetAvailable}">
+                                                    <TextBlock Text="{Binding WingetStatusLabel}" FontSize="11" Foreground="{StaticResource GreenBrush}" />
+                                                </Border>
+                                                <Border Classes="badge-warn" IsVisible="{Binding ShowInstallWingetButton}">
+                                                    <TextBlock Text="{Binding WingetStatusLabel}" FontSize="11" Foreground="{StaticResource AmberBrush}" />
+                                                </Border>
+                                                <Border Classes="badge-idle">
+                                                    <TextBlock Text="{Binding AdminStatusLabel}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Button Classes="uni-btn uni-btn-sm uni-btn-amber" IsVisible="{Binding ShowInstallWingetButton}" IsEnabled="{Binding IsNotBusy}" Command="{Binding InstallWingetCommand}">
+                                                    <TextBlock Text="{Binding L.BtnInstallWinget}" />
+                                                </Button>
+                                                <Button Classes="uni-btn uni-btn-sm uni-btn-amber" IsVisible="{Binding ShowRestartAdminButton}" Command="{Binding RestartAsAdminCommand}">
+                                                    <TextBlock Text="{Binding L.BtnRestartAdmin}" />
+                                                </Button>
+                                                <Button Classes="uni-btn uni-btn-sm" Command="{Binding SelectSectionCommand}" CommandParameter="search">
+                                                    <TextBlock Text="{Binding L.NavPackageSearch}" />
+                                                </Button>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- ============================================
+                             VIEW B: PORTABLE RUNTIMES MASTER TABLE
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionRuntimes}" RowDefinitions="Auto,Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchRuntimesPlaceholder}" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding CheckLtsUpdatesCommand}">
+                                            <TextBlock Text="{Binding L.BtnCheckLts}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding SyncDefaultPackagesCommand}">
+                                            <TextBlock Text="{Binding L.BtnSyncDefaults}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenPackagesConfigCommand}">
+                                            <TextBlock Text="{Binding L.BtnPackages}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding ReloadConfigsCommand}">
+                                            <TextBlock Text="{Binding L.BtnReload}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <Border Grid.Row="1" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,7">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsRtAll}" Command="{Binding SelectRuntimeCategoryCommand}" CommandParameter="all">
+                                        <TextBlock Text="{Binding L.NavAllPackages}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsRtCore}" Command="{Binding SelectRuntimeCategoryCommand}" CommandParameter="core">
+                                        <TextBlock Text="{Binding L.NavCoreRuntimes}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsRtStack}" Command="{Binding SelectRuntimeCategoryCommand}" CommandParameter="stack">
+                                        <TextBlock Text="{Binding L.NavDevStack}" />
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Row="2" Background="#14171D" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <Grid ColumnDefinitions="*,145,165,100">
+                                    <TextBlock Grid.Column="0" Text="PACKAGE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="INSTALLED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="2" Text="LATEST / STATUS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="3" Text="CATEGORY" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <ListBox Grid.Row="3"
+                                     Classes="master-list"
+                                     AutoScrollToSelectedItem="False"
+                                     ItemsSource="{Binding FilteredPackages}"
+                                     SelectedItem="{Binding SelectedRuntimePackage}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:RuntimePackageItemViewModel">
+                                        <Grid ColumnDefinitions="*,145,165,100">
+                                            <Grid Grid.Column="0" ColumnDefinitions="Auto,*" VerticalAlignment="Center" Margin="0,0,16,0">
+                                                <Border Grid.Column="0" Classes="app-icon-box-sm">
+                                                    <Grid>
+                                                        <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                        <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                            <TextBlock Text="{Binding IconMonogram}" FontSize="10.5" FontWeight="Bold"
+                                                                       Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Border>
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                    <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding Id}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <TextBlock Grid.Column="1" Text="{Binding InstalledColText}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding StatusDotGreen}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource AmberBrush}" IsVisible="{Binding StatusDotAmber}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBlueBrush}" IsVisible="{Binding StatusDotBlue}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" IsVisible="{Binding StatusDotMuted}" />
+                                                <TextBlock Text="{Binding LatestColText}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+
+                                            <TextBlock Grid.Column="3" Text="{Binding CategoryLabel}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+
+                        <!-- ============================================
+                             VIEW C: CLI TOOLS & PACKAGE MANAGERS TABLE
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionTools}" RowDefinitions="Auto,Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchRuntimesPlaceholder}" Margin="0,0,10,0" />
+                                    <Button Grid.Column="1" Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshToolsCommand}">
+                                        <TextBlock Text="{Binding L.BtnRefresh}" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <Border Grid.Row="1" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,7">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsToolsSubAll}" Content="All"
+                                            Command="{Binding SelectToolsSubFilterCommand}" CommandParameter="all" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsToolsSubCli}" Command="{Binding SelectToolsSubFilterCommand}" CommandParameter="cli">
+                                        <TextBlock Text="{Binding L.NavCliSdkTools}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsToolsSubPkgMgr}" Command="{Binding SelectToolsSubFilterCommand}" CommandParameter="pkgmgr">
+                                        <TextBlock Text="{Binding L.NavPackageManagers}" />
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Row="2" Background="#14171D" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <Grid ColumnDefinitions="*,155,145,88">
+                                    <TextBlock Grid.Column="0" Text="TOOL / MANAGER" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="INSTALLED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="2" Text="LATEST" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="3" Text="TYPE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <ListBox Grid.Row="3"
+                                     Classes="master-list"
+                                     AutoScrollToSelectedItem="False"
+                                     ItemsSource="{Binding FilteredWorkspaceTools}"
+                                     SelectedItem="{Binding SelectedToolItem}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ToolItemViewModel">
+                                        <Grid ColumnDefinitions="*,155,145,88">
+                                            <Grid Grid.Column="0" ColumnDefinitions="Auto,*" VerticalAlignment="Center" Margin="0,0,16,0">
+                                                <Border Grid.Column="0" Classes="app-icon-box-sm">
+                                                    <Grid>
+                                                        <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                        <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                            <TextBlock Text="{Binding IconMonogram}" FontSize="10.5" FontWeight="Bold"
+                                                                       Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Border>
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                    <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding Id}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <TextBlock Grid.Column="1" Text="{Binding InstalledColText}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding StatusDotGreen}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource AmberBrush}" IsVisible="{Binding StatusDotAmber}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" IsVisible="{Binding StatusDotMuted}" />
+                                                <TextBlock Text="{Binding LatestColText}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+
+                                            <Border Grid.Column="3" Classes="badge-idle" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding CategoryBadge}" FontSize="10" Foreground="{StaticResource AccentBlueBrush}" />
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+
+                        <!-- ============================================
+                             VIEW D: CURATED WINDOWS APPS TABLE
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionApps}" RowDefinitions="Auto,Auto,Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchAppsPlaceholder}" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshWindowsAppsCommand}">
+                                            <TextBlock Text="{Binding L.BtnRefreshCatalog}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenEssentialsConfigCommand}">
+                                            <TextBlock Text="{Binding L.BtnEssentials}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm uni-btn-amber" IsVisible="{Binding ShowRestartAdminButton}" Command="{Binding RestartAsAdminCommand}">
+                                            <TextBlock Text="{Binding L.BtnRestartAdmin}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <StackPanel Grid.Row="1">
+                                <Border Classes="conflict-banner" IsVisible="{Binding ShowInstallWingetButton}" Padding="14,7" CornerRadius="0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{Binding WingetStatusLabel}" FontSize="11.5" Foreground="{StaticResource AmberBrush}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Classes="uni-btn uni-btn-amber uni-btn-xs" IsEnabled="{Binding IsNotBusy}" Command="{Binding InstallWingetCommand}">
+                                            <TextBlock Text="{Binding L.BtnInstallWinget}" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                                <Border Background="#152236" BorderBrush="#2A4C7A" BorderThickness="0,0,0,1" Padding="14,7" IsVisible="{Binding HasBatchSelection}">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{Binding BatchInstallButtonText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Button Classes="uni-btn uni-btn-primary uni-btn-xs" IsEnabled="{Binding IsNotBusy}" Command="{Binding InstallSelectedEssentialsCommand}">
+                                                <TextBlock Text="{Binding BatchInstallButtonText}" />
+                                            </Button>
+                                            <Button Classes="uni-btn uni-btn-xs" Command="{Binding ClearBatchSelectionCommand}">
+                                                <TextBlock Text="{Binding L.BtnClearSelection}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+
+                            <Border Grid.Row="2" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,7">
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsAll}" Margin="0,0,5,0" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="all">
+                                        <TextBlock Text="All" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsBrowsers}" Margin="0,0,5,0" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="browsers">
+                                        <TextBlock Text="{Binding L.NavBrowsers}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsUtilities}" Margin="0,0,5,0" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="utilities">
+                                        <TextBlock Text="{Binding L.NavUtilities}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsEditors}" Margin="0,0,5,0" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="editors">
+                                        <TextBlock Text="{Binding L.NavEditors}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsOffice}" Margin="0,0,5,0" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="office">
+                                        <TextBlock Text="{Binding L.NavOffice}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsChat}" Margin="0,0,5,0" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="chat">
+                                        <TextBlock Text="{Binding L.NavChat}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsEsDownloaders}" Command="{Binding SelectEssentialCategoryCommand}" CommandParameter="downloaders">
+                                        <TextBlock Text="{Binding L.NavDownloaders}" />
+                                    </Button>
+                                </WrapPanel>
+                            </Border>
+
+                            <Border Grid.Row="3" Background="#14171D" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <Grid ColumnDefinitions="28,*,185,115">
+                                    <TextBlock Grid.Column="1" Text="APPLICATION" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="2" Text="STATUS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="3" Text="SOURCE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <ListBox Grid.Row="4"
+                                     Classes="master-list"
+                                     AutoScrollToSelectedItem="False"
+                                     ItemsSource="{Binding FilteredEssentials}"
+                                     SelectedItem="{Binding SelectedEssentialItem}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:EssentialAppItemViewModel">
+                                        <Grid ColumnDefinitions="28,*,185,115">
+                                            <CheckBox Grid.Column="0" VerticalAlignment="Center"
+                                                      IsChecked="{Binding IsSelectedForBatch}"
+                                                      IsEnabled="{Binding CanBatchSelect}" />
+
+                                            <Grid Grid.Column="1" ColumnDefinitions="Auto,*" VerticalAlignment="Center" Margin="0,0,14,0">
+                                                <Border Grid.Column="0" Classes="app-icon-box-sm">
+                                                    <Grid>
+                                                        <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                        <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                            <TextBlock Text="{Binding IconMonogram}" FontSize="10.5" FontWeight="Bold"
+                                                                       Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Border>
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                    <Grid ColumnDefinitions="*,Auto">
+                                                        <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <Border Grid.Column="1" Classes="badge-warn" IsVisible="{Binding RequiresUac}" Padding="4,1" Margin="6,0,0,0">
+                                                            <TextBlock Text="UAC" FontSize="9" Foreground="{StaticResource AmberBrush}" />
+                                                        </Border>
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding WingetId}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding StatusDotGreen}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource AmberBrush}" IsVisible="{Binding StatusDotAmber}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBlueBrush}" IsVisible="{Binding StatusDotBlue}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource PurpleBrush}" IsVisible="{Binding StatusDotPurple}" />
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" IsVisible="{Binding StatusDotMuted}" />
+                                                <TextBlock Text="{Binding StatusColText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="156" />
+                                            </StackPanel>
+
+                                            <TextBlock Grid.Column="3" Text="{Binding SourceColText}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+
+                        <!-- ============================================
+                             VIEW E: INSTALLED & UPDATES MULTI-MANAGER TABLE
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionUpdates}" RowDefinitions="Auto,Auto,Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchAppsPlaceholder}" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsVisible="{Binding CanRunPrimaryUpdate}" Command="{Binding RunPrimaryUpdateActionCommand}">
+                                            <TextBlock Text="{Binding PrimaryUpdateActionButtonText}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsVisible="{Binding HasUpdateSelection}" Content="✕" ToolTip.Tip="{Binding L.BtnClearSelection}" Command="{Binding ClearUpdateSelectionCommand}" />
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshWindowsAppsCommand}">
+                                            <TextBlock Text="{Binding L.BtnRefresh}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenIgnoredConfigCommand}">
+                                            <TextBlock Text="{Binding L.BtnIgnoredConf}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <Border Grid.Row="1" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,7">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubUpdates}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="updates">
+                                        <TextBlock Text="{Binding UpdatesSubTabText}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubAll}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="all">
+                                        <TextBlock Text="{Binding AllInstalledSubTabText}" />
+                                    </Button>
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubIgnored}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="ignored">
+                                        <TextBlock Text="{Binding IgnoredSubTabText}" />
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Row="2" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterAll}" Margin="0,0,4,3" Content="All" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="all" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterWinget}" Margin="0,0,4,3" Content="Winget" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="winget" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterScoop}" Margin="0,0,4,3" Content="Scoop" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="scoop" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterChoco}" Margin="0,0,4,3" Content="Choco" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="choco" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterNpm}" Margin="0,0,4,3" Content="npm" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="npm" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterPnpm}" Margin="0,0,4,3" Content="pnpm" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="pnpm" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterBun}" Margin="0,0,4,3" Content="bun" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="bun" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterUv}" Margin="0,0,4,3" Content="uv" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="uv" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterPip}" Margin="0,0,4,3" Content="pip" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="pip" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterCargo}" Margin="0,0,4,3" Content="cargo" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="cargo" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterDotnet}" Margin="0,0,4,3" Content="dotnet" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="dotnet" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsMgrFilterPSGallery}" Margin="0,0,4,3" Content="PSGallery" Command="{Binding SelectInstalledManagerFilterCommand}" CommandParameter="psgallery" />
+                                </WrapPanel>
+                            </Border>
+
+                            <Border Grid.Row="3" Background="#14171D" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <Grid ColumnDefinitions="28,*,140,175,92">
+                                    <CheckBox Grid.Column="0" VerticalAlignment="Center"
+                                              IsVisible="{Binding ShowUpdateSelectAllCheckbox}"
+                                              IsChecked="{Binding IsAllVisibleUpdatesSelected, Mode=OneWay}"
+                                              Command="{Binding ToggleSelectAllVisibleUpdatesCommand}"
+                                              ToolTip.Tip="{Binding L.BtnSelectAllUpdates}" />
+                                    <TextBlock Grid.Column="1" Text="PACKAGE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="INSTALLED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Text="AVAILABLE / POLICY" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="4" Text="MANAGER" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                </Grid>
+                            </Border>
+
+                            <Grid Grid.Row="4">
+                                <TextBlock Text="{Binding L.EmptyInstalledList}" Foreground="{StaticResource TextMutedBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowEmptyInstalledMessage}" />
+
+                                <ListBox Classes="master-list"
+                                         AutoScrollToSelectedItem="False"
+                                         ItemsSource="{Binding FilteredInstalledApps}"
+                                         SelectedItem="{Binding SelectedInstalledItem}"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:InstalledAppItemViewModel">
+                                            <Grid ColumnDefinitions="28,*,140,175,92">
+                                                <CheckBox Grid.Column="0" VerticalAlignment="Center"
+                                                          IsChecked="{Binding IsSelectedForUpdate}"
+                                                          IsEnabled="{Binding CanSelectForUpdate}" />
+
+                                                <Grid Grid.Column="1" ColumnDefinitions="Auto,*" VerticalAlignment="Center" Margin="0,0,16,0">
+                                                    <Border Grid.Column="0" Classes="app-icon-box-sm">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="10.5" FontWeight="Bold"
+                                                                           Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                        <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding Id}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                </Grid>
+
+                                                <TextBlock Grid.Column="2" Text="{Binding InstalledColText}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+
+                                                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding StatusDotGreen}" />
+                                                    <Ellipse Width="7" Height="7" Fill="{StaticResource AmberBrush}" IsVisible="{Binding StatusDotAmber}" />
+                                                    <Ellipse Width="7" Height="7" Fill="{StaticResource PurpleBrush}" IsVisible="{Binding StatusDotPurple}" />
+                                                    <TextBlock Text="{Binding AvailableColText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="148" />
+                                                </StackPanel>
+
+                                                <Border Grid.Column="4" Classes="badge-installed" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding ManagerLabel}" FontSize="10" Foreground="{StaticResource AccentBlueBrush}" />
+                                                </Border>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </Grid>
+
+                        <!-- ============================================
+                             VIEW F: UNIFIED 11-MANAGER SEARCH TABLE
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionSearch}" RowDefinitions="Auto,Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <TextBox Classes="search-input" Text="{Binding UnifiedSearchQuery}" Watermark="{Binding L.SearchUnifiedPlaceholder}" Margin="0,0,8,0">
+                                            <TextBox.KeyBindings>
+                                                <KeyBinding Gesture="Enter" Command="{Binding RunUnifiedSearchCommand}" />
+                                            </TextBox.KeyBindings>
+                                            <TextBox.InnerRightContent>
+                                                <Button Classes="uni-btn uni-btn-ghost uni-btn-xs"
+                                                        Content="✕"
+                                                        IsVisible="{Binding HasUnifiedSearchQuery}"
+                                                        Command="{Binding ClearUnifiedSearchCommand}"
+                                                        Margin="0,0,4,0" />
+                                            </TextBox.InnerRightContent>
+                                        </TextBox>
+                                        <Button Grid.Column="1" Classes="uni-btn uni-btn-primary uni-btn-sm" IsVisible="{Binding IsNotSearchingUnified}" Command="{Binding RunUnifiedSearchCommand}">
+                                            <TextBlock Text="{Binding L.BtnSearch}" />
+                                        </Button>
+                                        <Button Grid.Column="2" Classes="uni-btn uni-btn-danger uni-btn-sm" IsVisible="{Binding IsSearchingUnified}" Content="✕" Command="{Binding CancelUnifiedSearchCommand}" />
+                                    </Grid>
+                                    <WrapPanel Orientation="Horizontal">
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcAll}" Margin="0,0,4,2" Content="All" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="all" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcWinget}" Margin="0,0,4,2" Content="Winget" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="winget" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcScoop}" Margin="0,0,4,2" Content="Scoop" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="scoop" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcChoco}" Margin="0,0,4,2" Content="Choco" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="choco" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcJs}" Margin="0,0,4,2" Content="JS (npm/pnpm/bun)" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="js" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcPy}" Margin="0,0,4,2" Content="Python (uv/pip)" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="py" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcCargo}" Margin="0,0,4,2" Content="Cargo" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="cargo" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcDotnet}" Margin="0,0,4,2" Content=".NET" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="dotnet" />
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsSearchSrcPSGallery}" Margin="0,0,4,2" Content="PSGallery" Command="{Binding SelectSearchSourceFilterCommand}" CommandParameter="psgallery" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Row="1" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,5">
+                                <TextBlock Text="{Binding UnifiedSearchStatusText}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                            </Border>
+
+                            <Border Grid.Row="2" Background="#14171D" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <Grid ColumnDefinitions="*,130,96,155">
+                                    <TextBlock Grid.Column="0" Text="PACKAGE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="VERSION" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="2" Text="MANAGER" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="3" Text="STATUS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <Grid Grid.Row="3">
+                                <TextBlock Text="{Binding L.EmptySearchPrompt}" Foreground="{StaticResource TextMutedBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowSearchEmptyPrompt}" />
+                                <TextBlock Text="{Binding L.EmptySearchNoResults}" Foreground="{StaticResource TextMutedBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsVisible="{Binding ShowSearchNoResults}" />
+
+                                <ListBox Name="SearchResultsListBox"
+                                         Classes="master-list"
+                                         AutoScrollToSelectedItem="False"
+                                         ItemsSource="{Binding FilteredSearchResults}"
+                                         SelectedItem="{Binding SelectedSearchItem}"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:SearchResultItemViewModel">
+                                            <Grid ColumnDefinitions="*,130,96,155">
+                                                <Grid Grid.Column="0" ColumnDefinitions="Auto,*" VerticalAlignment="Center" Margin="0,0,16,0">
+                                                    <Border Grid.Column="0" Classes="app-icon-box-sm">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="10.5" FontWeight="Bold"
+                                                                           Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                        <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding Id}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                </Grid>
+
+                                                <TextBlock Grid.Column="1" Text="{Binding VersionBadgeText}" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+
+                                                <Border Grid.Column="2" Classes="badge-installed" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding ManagerBadge}" FontSize="10" Foreground="{StaticResource AccentBlueBrush}" />
+                                                </Border>
+
+                                                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding StatusDotGreen}" />
+                                                    <Ellipse Width="7" Height="7" Fill="{StaticResource AmberBrush}" IsVisible="{Binding StatusDotAmber}" />
+                                                    <Ellipse Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" IsVisible="{Binding StatusDotMuted}" />
+                                                    <TextBlock Text="{Binding StatusColText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </Grid>
+
+                        <!-- ============================================
+                             VIEW G: USER PATH INSPECTOR
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionPath}" RowDefinitions="Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchRuntimesPlaceholder}" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding AddUserPathFolderCommand}">
+                                            <TextBlock Text="{Binding L.PathBtnAddFolder}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding CanCleanUserPath}" Command="{Binding CleanUserPathCommand}">
+                                            <TextBlock Text="{Binding CleanUserPathButtonText}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshUserPathCommand}">
+                                            <TextBlock Text="{Binding L.BtnRefresh}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <Border Grid.Row="1" Background="#14171D" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
+                                <Grid ColumnDefinitions="36,*,Auto">
+                                    <TextBlock Grid.Column="0" Text="#" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="HKCU\Environment\Path DIRECTORY" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                    <TextBlock Grid.Column="2" Text="ACTIONS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                </Grid>
+                            </Border>
+
+                            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding L.PathInspectorEmpty}" IsVisible="{Binding ShowEmptyUserPathMessage}"
+                                               Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,24" />
+                                    <ItemsControl ItemsSource="{Binding FilteredUserPaths}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:UserPathEntryViewModel">
+                                                <Border BorderBrush="#1B2029" BorderThickness="0,0,0,1" Padding="14,8">
+                                                    <Grid ColumnDefinitions="36,*,Auto">
+                                                        <TextBlock Grid.Column="0" Text="{Binding DisplayIndex}" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                            <TextBlock Text="{Binding RawPath}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}"
+                                                                       ToolTip.Tip="{Binding ExpandedToolTip}" TextTrimming="CharacterEllipsis" MaxWidth="620" />
+                                                            <Border Classes="badge-active" IsVisible="{Binding Managed}">
+                                                                <TextBlock Text="{Binding ManagedBadgeText}" FontSize="10" Foreground="{StaticResource GreenBrush}" />
+                                                            </Border>
+                                                            <Border Classes="badge-warn" IsVisible="{Binding IsMissing}">
+                                                                <TextBlock Text="{Binding MissingBadgeText}" FontSize="10" Foreground="{StaticResource AmberBrush}" />
+                                                            </Border>
+                                                            <Border Classes="badge-idle" IsVisible="{Binding Duplicate}">
+                                                                <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                                                            <Button Classes="uni-btn uni-btn-xs" Content="↑" IsEnabled="{Binding CanMoveUp}" Command="{Binding MoveUpCommand}" />
+                                                            <Button Classes="uni-btn uni-btn-xs" Content="↓" IsEnabled="{Binding CanMoveDown}" Command="{Binding MoveDownCommand}" />
+                                                            <Button Classes="uni-btn uni-btn-xs" IsEnabled="{Binding CanOpen}" Command="{Binding OpenFolderCommand}">
+                                                                <TextBlock Text="{Binding OpenButtonText}" />
+                                                            </Button>
+                                                            <Button Classes="uni-btn uni-btn-danger uni-btn-xs" IsEnabled="{Binding CanRemove}" Command="{Binding RemoveCommand}">
+                                                                <TextBlock Text="{Binding RemoveButtonText}" />
+                                                            </Button>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+
+                        <!-- ============================================
+                             VIEW H: CONFIGS & WORKSPACE SETTINGS (2-COLUMN)
+                             ============================================ -->
+                        <ScrollViewer IsVisible="{Binding IsSectionSettings}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="14" Margin="20,16,22,40">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="{Binding ActiveViewTitle}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <TextBlock Text="{Binding ActiveViewSubtitle}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <Grid ColumnDefinitions="*,400">
+                                    <!-- LEFT COLUMN: DIRECTORIES, MAINTENANCE, WINGET SPEED, TRAY, PKG MGRS -->
+                                    <StackPanel Grid.Column="0" Spacing="14" Margin="0,0,16,0">
+                                        <Border Classes="kpi-card">
+                                            <StackPanel Spacing="10">
+                                                <TextBlock Text="DIRECTORIES" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                                <Grid ColumnDefinitions="130,*,Auto">
+                                                    <TextBlock Grid.Column="0" Text="{Binding L.AboutOutputDirLabel}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding OutputDirPath}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding PickOutputFolderCommand}">
+                                                            <TextBlock Text="{Binding L.BtnChangeFolder}" />
+                                                        </Button>
+                                                        <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenOutputFolderCommand}">
+                                                            <TextBlock Text="{Binding L.BtnOpenFolder}" />
+                                                        </Button>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <Grid ColumnDefinitions="130,*">
+                                                    <TextBlock Grid.Column="0" Text="{Binding L.AboutConfigDirLabel}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding ConfigDirPath}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border Classes="kpi-card">
+                                            <StackPanel Spacing="10">
+                                                <TextBlock Text="CONFIGURATION FILES &amp; MAINTENANCE" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                                <WrapPanel Orientation="Horizontal">
+                                                    <Button Classes="uni-btn uni-btn-sm" Margin="0,0,6,6" Command="{Binding OpenPackagesConfigCommand}">
+                                                        <TextBlock Text="{Binding L.BtnPackages}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-sm" Margin="0,0,6,6" Command="{Binding OpenEssentialsConfigCommand}">
+                                                        <TextBlock Text="{Binding L.BtnEssentials}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-sm" Margin="0,0,6,6" Command="{Binding OpenIgnoredConfigCommand}">
+                                                        <TextBlock Text="{Binding L.BtnIgnoredConf}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-sm" Margin="0,0,6,6" IsEnabled="{Binding IsNotBusy}" Command="{Binding SyncDefaultPackagesCommand}">
+                                                        <TextBlock Text="{Binding L.BtnSyncDefaults}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-primary uni-btn-sm" Margin="0,0,6,6" IsEnabled="{Binding IsNotBusy}" Command="{Binding ReloadConfigsCommand}">
+                                                        <TextBlock Text="{Binding L.BtnReload}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-amber uni-btn-sm" Margin="0,0,6,6" IsVisible="{Binding ShowRestartAdminButton}" Command="{Binding RestartAsAdminCommand}">
+                                                        <TextBlock Text="{Binding L.BtnRestartAdmin}" />
+                                                    </Button>
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border Classes="kpi-card">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,12,0">
+                                                    <TextBlock Text="{Binding L.WingetAccelTitle}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding IsWingetAccelerated}" />
+                                                        <Ellipse Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" IsVisible="{Binding !IsWingetAccelerated}" />
+                                                        <TextBlock Text="{Binding WingetAcceleratorStatusText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                                <Button Grid.Column="1" Classes="uni-btn uni-btn-sm" Classes.uni-btn-primary="{Binding !IsWingetAccelerated}"
+                                                        IsEnabled="{Binding IsNotBusy}" Command="{Binding ToggleWingetAcceleratorCommand}" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding WingetAcceleratorButtonText}" />
+                                                </Button>
+                                            </Grid>
+                                        </Border>
+
+                                        <Border Classes="kpi-card">
+                                            <StackPanel Spacing="10">
+                                                <TextBlock Text="SYSTEM PREFERENCES" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                                <CheckBox IsChecked="{Binding CloseToTray}" Content="{Binding L.CloseToTrayLabel}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                <CheckBox IsChecked="{Binding AutoCheckUpdates}" Content="{Binding L.AutoCheckUpdatesLabel}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                <Grid ColumnDefinitions="*,150">
+                                                    <TextBlock Grid.Column="0" Text="{Binding L.AutoCheckDelayLabel}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+                                                    <ComboBox Grid.Column="1" Classes="ver-select" HorizontalAlignment="Stretch"
+                                                              ItemsSource="{Binding AutoCheckIntervalOptions}"
+                                                              SelectedItem="{Binding SelectedAutoCheckInterval}"
+                                                              IsEnabled="{Binding AutoCheckUpdates}">
+                                                        <ComboBox.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:AutoCheckIntervalOption">
+                                                                <TextBlock Text="{Binding Label}" FontSize="11.5" />
+                                                            </DataTemplate>
+                                                        </ComboBox.ItemTemplate>
+                                                    </ComboBox>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border Classes="kpi-card">
+                                            <StackPanel Spacing="10">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{Binding L.PkgMgrConfigTitle}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding L.PkgMgrConfigSubtitle}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Text="{Binding InstalledPkgMgrRatioText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlueBrush}" VerticalAlignment="Center" />
+                                                </Grid>
+                                                <ItemsControl ItemsSource="{Binding FilteredPkgMgrs}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:ToolItemViewModel">
+                                                            <Border BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="0,8">
+                                                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                                                    <Border Grid.Column="0" Classes="app-icon-box-sm" Margin="0,0,10,0">
+                                                                        <Grid>
+                                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="10.5" FontWeight="Bold"
+                                                                                           Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                            </Border>
+                                                                        </Grid>
+                                                                    </Border>
+                                                                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                                        <Grid ColumnDefinitions="Auto,*">
+                                                                            <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                            <TextBlock Grid.Column="1" Text="{Binding InstalledColText}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" IsVisible="{Binding Installed}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" />
+                                                                            <TextBlock Grid.Column="1" Text="{Binding StatusBadgeText}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" IsVisible="{Binding IsNotInstalled}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" />
+                                                                        </Grid>
+                                                                        <TextBlock Text="{Binding Description}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                                                    </StackPanel>
+                                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                                        <Button Classes="uni-btn uni-btn-primary uni-btn-xs" IsVisible="{Binding IsNotInstalled}" IsEnabled="{Binding CanInstall}" Command="{Binding InstallCommand}">
+                                                                            <TextBlock Text="{Binding InstallButtonText}" />
+                                                                        </Button>
+                                                                        <Button Classes="uni-btn uni-btn-green uni-btn-xs" IsVisible="{Binding HasUpdate}" IsEnabled="{Binding CanUpdate}" Command="{Binding UpdateCommand}">
+                                                                            <TextBlock Text="{Binding UpdateButtonText}" />
+                                                                        </Button>
+                                                                        <Button Classes="uni-btn uni-btn-green uni-btn-xs" IsVisible="{Binding ShowAddBinToPath}" IsEnabled="{Binding CanAddBinToPath}" Command="{Binding AddBinDirToPathCommand}">
+                                                                            <TextBlock Text="+ PATH" />
+                                                                        </Button>
+                                                                        <Button Classes="uni-btn uni-btn-xs" IsVisible="{Binding Installed}" IsEnabled="{Binding CanFix}" Command="{Binding FixCommand}">
+                                                                            <TextBlock Text="{Binding FixButtonText}" />
+                                                                        </Button>
+                                                                    </StackPanel>
+                                                                </Grid>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+
+                                    <!-- RIGHT COLUMN: ABOUT UNIDEVUI v2 + PORTABLE UPDATER -->
+                                    <StackPanel Grid.Column="1" Spacing="14">
+                                        <Border Classes="kpi-card" ClipToBounds="True">
+                                            <StackPanel Spacing="12">
+                                                <Grid ColumnDefinitions="Auto,*">
+                                                    <Border Grid.Column="0" Width="38" Height="38" CornerRadius="8" Background="#1D2B44" BorderBrush="#2E4C7D" BorderThickness="1" Margin="0,0,10,0">
+                                                        <TextBlock Text="&gt;_" FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                                            <TextBlock Text="UniDevUI" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                            <Border Classes="badge-active" Padding="6,1">
+                                                                <TextBlock Text="{Binding DisplayVersion}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding L.AboutSubtitle}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Grid>
+
+                                                <Border Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="11,9">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnDefinitions="*,Auto">
+                                                            <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,8,0">
+                                                                <TextBlock Text="{Binding L.AppUpdateTitle}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                                <TextBlock Text="{Binding AppUpdateStatusText}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                            <Button Grid.Column="1" Classes="uni-btn uni-btn-xs" IsEnabled="{Binding CanCheckAppUpdate}" Command="{Binding CheckAppUpdateCommand}" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding L.BtnCheckAppUpdate}" />
+                                                            </Button>
+                                                        </Grid>
+                                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                                IsVisible="{Binding HasAppUpdateAvailable}" IsEnabled="{Binding CanDownloadAndRestartUpdate}" Command="{Binding DownloadAndRestartUpdateCommand}">
+                                                            <TextBlock Text="{Binding L.BtnDownloadRestartUpdate}" />
+                                                        </Button>
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <Border Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="11,9">
+                                                    <Grid ColumnDefinitions="108,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding L.AboutVersionLabel}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding DisplayVersion}" FontSize="11" Foreground="{StaticResource GreenBrush}" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Developer" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding DeveloperName}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Email" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding DeveloperEmail}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Website" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <Button Grid.Row="3" Grid.Column="1" Classes="uni-btn uni-btn-ghost" Padding="0" HorizontalAlignment="Left"
+                                                                Command="{Binding OpenUrlCommand}" CommandParameter="{Binding DeveloperWebsite}" Margin="0,1">
+                                                            <TextBlock Text="{Binding DeveloperWebsite}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" />
+                                                        </Button>
+
+                                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Telegram" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <Button Grid.Row="4" Grid.Column="1" Classes="uni-btn uni-btn-ghost" Padding="0" HorizontalAlignment="Left"
+                                                                Command="{Binding OpenUrlCommand}" CommandParameter="{Binding TelegramUrl}" Margin="0,1">
+                                                            <TextBlock Text="{Binding TelegramUrl}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" />
+                                                        </Button>
+
+                                                        <TextBlock Grid.Row="5" Grid.Column="0" Text="GitHub Repo" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <Button Grid.Row="5" Grid.Column="1" Classes="uni-btn uni-btn-ghost" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                                Command="{Binding OpenUrlCommand}" CommandParameter="{Binding AppRepoUrl}" Margin="0,1">
+                                                            <TextBlock Text="{Binding AppRepoUrl}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" TextTrimming="CharacterEllipsis" />
+                                                        </Button>
+
+                                                        <TextBlock Grid.Row="6" Grid.Column="0" Text="License" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding LicenseText}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="7" Grid.Column="0" Text="Built With" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="7" Grid.Column="1" Text="{Binding BuiltWithText}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="8" Grid.Column="0" Text="{Binding L.AboutAppDirLabel}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="8" Grid.Column="1" Text="{Binding AppDirPath}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" TextWrapping="Wrap" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="9" Grid.Column="0" Text="{Binding L.AboutOutputDirLabel}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="9" Grid.Column="1" Text="{Binding OutputDirPath}" FontSize="11" Foreground="{StaticResource GreenBrush}" TextWrapping="Wrap" Margin="0,3" />
+                                                    </Grid>
+                                                </Border>
+
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenUrlCommand}" CommandParameter="{Binding AppRepoUrl}">
+                                                        <TextBlock Text="{Binding L.OpenGitHubBtn}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenUrlCommand}" CommandParameter="{Binding TelegramUrl}">
+                                                        <TextBlock Text="{Binding L.ContactTelegramBtn}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- ============================================
+                             VIEW I: ACTIVITY & TERMINAL LOGS PAGE
+                             ============================================ -->
+                        <Grid IsVisible="{Binding IsSectionLogs}" RowDefinitions="Auto,Auto,*">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Classes="search-input" Text="{Binding LogSearchQuery}" Watermark="{Binding L.LogsSearchPlaceholder}" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Classes="uni-btn uni-btn-sm" Command="{Binding CopyLogsCommand}">
+                                            <TextBlock Text="{Binding L.BtnCopyLogs}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-danger uni-btn-sm" Command="{Binding ClearLogsCommand}">
+                                            <TextBlock Text="{Binding L.BtnClearLogs}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <Border Grid.Row="1" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,7">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsLogLvlAll}" Content="All" Command="{Binding SelectLogLevelFilterCommand}" CommandParameter="all" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsLogLvlInfo}" Content="INFO" Command="{Binding SelectLogLevelFilterCommand}" CommandParameter="info" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsLogLvlOk}" Content="OK" Command="{Binding SelectLogLevelFilterCommand}" CommandParameter="ok" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsLogLvlWarn}" Content="WARN" Command="{Binding SelectLogLevelFilterCommand}" CommandParameter="warn" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsLogLvlError}" Content="ERROR" Command="{Binding SelectLogLevelFilterCommand}" CommandParameter="error" />
+                                    <Button Classes="pill-btn" Classes.active="{Binding IsLogLvlCmd}" Content="CMD" Command="{Binding SelectLogLevelFilterCommand}" CommandParameter="cmd" />
+                                </StackPanel>
+                            </Border>
+
+                            <ScrollViewer Grid.Row="2" Background="{StaticResource BgTerminalBrush}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding FilteredLogs}" Margin="16,12,18,28">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:TerminalLogRow">
+                                            <Border BorderBrush="#1A1E26" BorderThickness="0,0,0,1" Padding="0,4">
+                                                <Grid ColumnDefinitions="64,66,*">
+                                                    <TextBlock Grid.Column="0" Text="{Binding Timestamp}" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Top" />
+                                                    <TextBlock Grid.Column="1" Classes="log-lvl"
+                                                               Classes.ok="{Binding IsOk}"
+                                                               Classes.warn="{Binding IsWarn}"
+                                                               Classes.err="{Binding IsError}"
+                                                               Classes.cmd="{Binding IsCmd}"
+                                                               Classes.out="{Binding IsOut}"
+                                                               Text="{Binding Level, StringFormat='[{0}]'}"
+                                                               FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Top" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding Message}" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
+
+                    </Grid>
+
+                    <!-- Operation Queue & Live Download Strip -->
+                    <StackPanel Grid.Row="1">
+                        <!-- SEQUENTIAL OPERATION QUEUE PANEL -->
+                        <Border IsVisible="{Binding HasActiveQueue}"
+                                Background="{StaticResource BgSurfaceBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="0,1,0,0"
+                                Padding="14,8">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="{Binding QueueHeaderText}" FontSize="10" FontWeight="SemiBold" LetterSpacing="0.8" Foreground="{StaticResource AccentBlueBrush}" />
+                                <ItemsControl ItemsSource="{Binding ActiveQueueItems}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:QueueItemViewModel">
+                                            <Border Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="5" Padding="10,6" Margin="0,2">
+                                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                                    <Border Grid.Column="0" Width="24" Height="24" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="9.5" FontWeight="Bold"
+                                                                           Foreground="{StaticResource AccentBlueBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                                            <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,8,0" />
+                                                            <TextBlock Grid.Column="1" Text="{Binding StatusText}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                                            <TextBlock Grid.Column="2" Text="{Binding TransferText}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" />
+                                                        </Grid>
+                                                        <ProgressBar Classes="uni-progress" Minimum="0" Maximum="100" Value="{Binding Percent}" IsIndeterminate="{Binding IsIndeterminate}" IsVisible="{Binding IsRunning}" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="2" Classes="uni-btn uni-btn-danger uni-btn-xs" Content="✕" IsVisible="{Binding CanCancel}" Command="{Binding CancelCommand}" VerticalAlignment="Center" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Fallback Progress Strip for non-queued ops (Check LTS / Refresh) -->
+                        <Border IsVisible="{Binding IsProgressVisible}">
+                            <Border IsVisible="{Binding !HasActiveQueue}"
+                                    Background="{StaticResource BgSurfaceBrush}"
+                                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                                    BorderThickness="0,1,0,0"
+                                    Padding="14,7">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Spacing="4" Margin="0,0,12,0">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <TextBlock Text="{Binding ProgressStageText}" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource AccentBlueBrush}" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="1" Text="{Binding ProgressDetailText}" FontSize="11"
+                                                       Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="2" Text="{Binding ProgressTransferText}" FontSize="11"
+                                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                                        </Grid>
+                                        <ProgressBar Classes="uni-progress" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" IsIndeterminate="{Binding IsProgressIndeterminate}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Classes="uni-btn uni-btn-danger uni-btn-xs" VerticalAlignment="Center" Command="{Binding CancelActiveTaskCommand}">
+                                        <TextBlock Text="{Binding L.BtnCancel}" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Collapsible Terminal Drawer -->
+                    <Border Grid.Row="2"
+                            IsVisible="{Binding ShowTerminalBody}"
+                            Background="{StaticResource BgTerminalBrush}"
+                            BorderBrush="{StaticResource BorderSubtleBrush}"
+                            BorderThickness="0,1,0,0">
+                        <Grid RowDefinitions="30,168">
+                            <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,0">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="{Binding L.TerminalTitle}" FontSize="10" FontWeight="SemiBold" LetterSpacing="0.8"
+                                               Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <Button Classes="uni-btn uni-btn-xs" ToolTip.Tip="{Binding L.ClearLogTooltip}" Command="{Binding ClearLogsCommand}" Padding="6,3">
+                                            <PathIcon Width="12" Height="12" Foreground="{StaticResource TextSecondaryBrush}" Data="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5l-1-1h-5l-1 1H5v2h14V4h-3.5z" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-xs" ToolTip.Tip="{Binding L.ToggleTerminalTooltip}" Command="{Binding ToggleTerminalCommand}" Padding="6,3">
+                                            <PathIcon Width="12" Height="12" Foreground="{StaticResource TextSecondaryBrush}" Data="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <ScrollViewer Grid.Row="1" Name="TerminalScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding TerminalLogs}" Margin="14,8,14,18">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:TerminalLogRow">
+                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,1.5">
+                                                <TextBlock Text="{Binding Timestamp}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                                <TextBlock Classes="log-lvl"
+                                                           Classes.ok="{Binding IsOk}"
+                                                           Classes.warn="{Binding IsWarn}"
+                                                           Classes.err="{Binding IsError}"
+                                                           Classes.cmd="{Binding IsCmd}"
+                                                           Classes.out="{Binding IsOut}"
+                                                           Text="{Binding Level, StringFormat='[{0}]'}"
+                                                           FontSize="11" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding Message}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- =========================================================
+                     RIGHT 372px DOCKED INSPECTOR PANEL (Detail & Actions)
+                     ========================================================= -->
+                <Border Grid.Column="2"
+                        Width="372"
+                        Classes="inspector-panel"
+                        IsVisible="{Binding ShowInspectorPane}">
+                    <Grid RowDefinitions="38,*">
+                        <!-- Inspector Header -->
+                        <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="16,0,14,0">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{Binding L.LabelInspector}" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.9"
+                                           Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Classes="uni-btn uni-btn-ghost uni-btn-xs" Content="✕" Command="{Binding ToggleInspectorCommand}" />
+                            </Grid>
+                        </Border>
+
+                        <ScrollViewer Grid.Row="1"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="14" Margin="16,14,20,20">
+
+                                <!-- Empty Selection Placeholder -->
+                                <TextBlock Text="{Binding L.LabelSelectItem}" FontSize="12" Foreground="{StaticResource TextMutedBrush}"
+                                           TextWrapping="Wrap" IsVisible="{Binding InspectorHasEmptySelection}" />
+
+                                <!-- INSPECTOR 1: SELECTED RUNTIME PACKAGE -->
+                                <ContentControl Content="{Binding SelectedRuntimePackage}" IsVisible="{Binding HasSelectedRuntimePackage}">
+                                    <ContentControl.ContentTemplate>
+                                        <DataTemplate x:DataType="vm:RuntimePackageItemViewModel">
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                                    <Border Classes="app-icon-box">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                                                        <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Id}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+
+                                                <ComboBox Classes="ver-select" HorizontalAlignment="Stretch"
+                                                          ItemsSource="{Binding Versions}" SelectedItem="{Binding SelectedVersion}" />
+
+                                                <Border Background="{StaticResource GreenSoftBrush}" BorderBrush="{StaticResource BorderActiveGreenBrush}"
+                                                        BorderThickness="1" CornerRadius="5" Padding="10,8" IsVisible="{Binding HasActiveDir}">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="ACTIVE PATH" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource GreenBrush}" />
+                                                        <TextBlock Text="{Binding ActiveDir}" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <Border Classes="conflict-banner" IsVisible="{Binding HasConflict}">
+                                                    <TextBlock Text="{Binding ConflictText}" FontSize="11" Foreground="{StaticResource AmberBrush}" TextWrapping="Wrap" />
+                                                </Border>
+
+                                                <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+
+                                                <Border Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                                                    <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Size" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedSizeOrDash}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Category" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding CategoryLabel}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Latest LTS" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding LatestColText}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Status" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding StatusBadgeText}" FontSize="11" Foreground="{StaticResource GreenBrush}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Windows" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" IsVisible="{Binding HasWinActiveInfo}" />
+                                                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SourceColText}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" IsVisible="{Binding HasWinActiveInfo}" />
+                                                    </Grid>
+                                                </Border>
+
+                                                <StackPanel Spacing="6">
+                                                    <Button Classes="uni-btn uni-btn-primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsEnabled="{Binding CanDownload}" Command="{Binding DownloadCommand}">
+                                                        <TextBlock Text="{Binding DownloadButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" Classes.uni-btn-green="{Binding IsSelectedActive}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsEnabled="{Binding CanAddToPath}" Command="{Binding AddToPathCommand}">
+                                                        <TextBlock Text="{Binding AddToPathButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding IsActiveInPath}" IsEnabled="{Binding CanRemoveFromPath}" Command="{Binding RemoveFromPathCommand}">
+                                                        <TextBlock Text="{Binding RemoveFromPathButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-danger" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding IsSelectedInstalled}" IsEnabled="{Binding CanDeleteSelected}" Command="{Binding DeleteVersionCommand}">
+                                                        <TextBlock Text="{Binding DeleteButtonText}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ContentControl.ContentTemplate>
+                                </ContentControl>
+
+                                <!-- INSPECTOR 2: SELECTED CLI TOOL / PKG MANAGER -->
+                                <ContentControl Content="{Binding SelectedToolItem}" IsVisible="{Binding HasSelectedToolItem}">
+                                    <ContentControl.ContentTemplate>
+                                        <DataTemplate x:DataType="vm:ToolItemViewModel">
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                                    <Border Classes="app-icon-box">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                                                        <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Id}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+
+                                                <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+
+                                                <Border Classes="cmd-box">
+                                                    <TextBlock Text="{Binding CommandDisplay}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" TextWrapping="Wrap" />
+                                                </Border>
+
+                                                <Border Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                                                    <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto">
+                                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Installed" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding InstalledColText}" FontSize="11" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Latest" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" />
+                                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding LatestColText}" FontSize="11" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" />
+
+                                                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Source" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" IsVisible="{Binding HasSizePill}" />
+                                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SizePillText}" FontSize="11" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,3" IsVisible="{Binding HasSizePill}" />
+
+                                                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Location" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3" IsVisible="{Binding HasLocation}" />
+                                                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Location}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" HorizontalAlignment="Right" Margin="0,3" IsVisible="{Binding HasLocation}" />
+                                                    </Grid>
+                                                </Border>
+
+                                                <StackPanel Spacing="6">
+                                                    <Button Classes="uni-btn uni-btn-primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding IsNotInstalled}" IsEnabled="{Binding CanInstall}" Command="{Binding InstallCommand}">
+                                                        <TextBlock Text="{Binding InstallButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-green" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding Installed}" IsEnabled="{Binding CanUpdate}" Command="{Binding UpdateCommand}">
+                                                        <TextBlock Text="{Binding UpdateButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding Installed}" IsEnabled="{Binding CanFix}" Command="{Binding FixCommand}">
+                                                        <TextBlock Text="{Binding FixButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-green" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowAddBinToPath}" IsEnabled="{Binding CanAddBinToPath}" Command="{Binding AddBinDirToPathCommand}">
+                                                        <TextBlock Text="{Binding AddBinToPathText}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ContentControl.ContentTemplate>
+                                </ContentControl>
+
+                                <!-- INSPECTOR 3: SELECTED CURATED ESSENTIAL APP -->
+                                <ContentControl Content="{Binding SelectedEssentialItem}" IsVisible="{Binding HasSelectedEssentialItem}">
+                                    <ContentControl.ContentTemplate>
+                                        <DataTemplate x:DataType="vm:EssentialAppItemViewModel">
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                                    <Border Classes="app-icon-box-lg">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                                                        <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding WingetId}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </StackPanel>
+
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Border Classes="badge-active" IsVisible="{Binding IsStatusUpToDate}">
+                                                        <TextBlock Text="{Binding StatusPillText}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-warn" IsVisible="{Binding IsStatusOutdated}">
+                                                        <TextBlock Text="{Binding StatusPillText}" FontSize="10.5" Foreground="{StaticResource AmberBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-idle" IsVisible="{Binding IsNotInstalled}">
+                                                        <TextBlock Text="{Binding StatusBadgeText}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-warn" IsVisible="{Binding RequiresUac}">
+                                                        <TextBlock Text="UAC" FontSize="10.5" Foreground="{StaticResource AmberBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <ComboBox Classes="ver-select" HorizontalAlignment="Stretch"
+                                                          ItemsSource="{Binding Versions}" SelectedItem="{Binding SelectedVersion}" IsVisible="{Binding HasVersionChoices}" />
+
+                                                <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding DetectionMetaText}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" IsVisible="{Binding HasDetectionMeta}" TextWrapping="Wrap" />
+
+                                                <StackPanel Spacing="6">
+                                                    <Button Classes="uni-btn uni-btn-primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding IsNotInstalled}" IsEnabled="{Binding CanInstall}" Command="{Binding InstallCommand}">
+                                                        <TextBlock Text="{Binding InstallButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-green" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding CanUpdate}" Command="{Binding UpdateCommand}">
+                                                        <TextBlock Text="{Binding UpdateButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding CanFix}" Command="{Binding FixCommand}">
+                                                        <TextBlock Text="{Binding FixButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-danger" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding CanUninstall}" Command="{Binding UninstallCommand}">
+                                                        <TextBlock Text="{Binding UninstallButtonText}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ContentControl.ContentTemplate>
+                                </ContentControl>
+
+                                <!-- INSPECTOR 4: SELECTED INSTALLED / UPDATE ITEM -->
+                                <ContentControl Content="{Binding SelectedInstalledItem}" IsVisible="{Binding HasSelectedInstalledItem}">
+                                    <ContentControl.ContentTemplate>
+                                        <DataTemplate x:DataType="vm:InstalledAppItemViewModel">
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                                    <Border Classes="app-icon-box-lg">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                                                        <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Id}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </StackPanel>
+
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Border Classes="badge-installed">
+                                                        <TextBlock Text="{Binding ManagerLabel}" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-active" IsVisible="{Binding PinnedCurated}">
+                                                        <TextBlock Text="{Binding CuratedBadgeText}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-purple" IsVisible="{Binding HasPolicyBadge}">
+                                                        <TextBlock Text="{Binding PolicyBadgeText}" FontSize="10.5" Foreground="{StaticResource PurpleBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <Border Classes="cmd-box">
+                                                    <TextBlock Text="{Binding VersionSummaryText}" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                </Border>
+
+                                                <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" IsVisible="{Binding HasDescription}" />
+
+                                                <StackPanel Spacing="6">
+                                                    <Button Classes="uni-btn uni-btn-green" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowUpdateBtn}" IsEnabled="{Binding CanRunTask}" Command="{Binding UpdateCommand}">
+                                                        <TextBlock Text="{Binding UpdateButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowSkipBtn}" IsEnabled="{Binding CanModifyIgnore}" Command="{Binding SkipVersionCommand}">
+                                                        <TextBlock Text="{Binding SkipButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowPauseBtn}" IsEnabled="{Binding CanModifyIgnore}" Command="{Binding Pause7DaysCommand}">
+                                                        <TextBlock Text="{Binding PauseButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowIgnoreBtn}" IsEnabled="{Binding CanModifyIgnore}" Command="{Binding IgnoreCommand}">
+                                                        <TextBlock Text="{Binding IgnoreButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowRestoreBtn}" IsEnabled="{Binding CanModifyIgnore}" Command="{Binding RestoreCommand}">
+                                                        <TextBlock Text="{Binding RestoreButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-danger" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding ShowUninstallBtn}" IsEnabled="{Binding CanRunTask}" Command="{Binding UninstallCommand}">
+                                                        <TextBlock Text="{Binding UninstallButtonText}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ContentControl.ContentTemplate>
+                                </ContentControl>
+
+                                <!-- INSPECTOR 5: SELECTED SEARCH RESULT ITEM -->
+                                <ContentControl Content="{Binding SelectedSearchItem}" IsVisible="{Binding HasSelectedSearchItem}">
+                                    <ContentControl.ContentTemplate>
+                                        <DataTemplate x:DataType="vm:SearchResultItemViewModel">
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                                    <Border Classes="app-icon-box-lg">
+                                                        <Grid>
+                                                            <Image Source="{Binding IconBitmap}" Stretch="Uniform" IsVisible="{Binding HasIconBitmap}" />
+                                                            <Border Classes="monogram-fallback" IsVisible="{Binding ShowIconFallback}">
+                                                                <TextBlock Text="{Binding IconMonogram}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                        </Grid>
+                                                    </Border>
+                                                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                                                        <TextBlock Text="{Binding Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Id}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </StackPanel>
+
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Border Classes="badge-installed">
+                                                        <TextBlock Text="{Binding ManagerBadge}" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-idle">
+                                                        <TextBlock Text="{Binding VersionBadgeText}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-active" IsVisible="{Binding Installed}">
+                                                        <TextBlock Text="{Binding InstalledBadgeText}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <ComboBox Classes="ver-select" HorizontalAlignment="Stretch"
+                                                          ItemsSource="{Binding TargetManagers}" SelectedItem="{Binding SelectedTargetManager}"
+                                                          IsVisible="{Binding HasMultipleTargetManagers}" />
+
+                                                <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" IsVisible="{Binding HasDescription}" />
+
+                                                <StackPanel Spacing="6">
+                                                    <Button Classes="uni-btn uni-btn-primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding IsNotInstalled}" IsEnabled="{Binding CanInstall}" Command="{Binding InstallCommand}">
+                                                        <TextBlock Text="{Binding InstallButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn uni-btn-green" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding HasUpdate}" IsEnabled="{Binding CanUpdate}" Command="{Binding UpdateCommand}">
+                                                        <TextBlock Text="{Binding UpdateButtonText}" />
+                                                    </Button>
+                                                    <Button Classes="uni-btn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                            IsVisible="{Binding CanPin}" Command="{Binding PinToEssentialsCommand}">
+                                                        <TextBlock Text="{Binding PinButtonText}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ContentControl.ContentTemplate>
+                                </ContentControl>
+
+                                <!-- LIVE PACKAGE METADATA CARD (For Apps / Updates / Search) -->
+                                <StackPanel Spacing="8" IsVisible="{Binding ShowInspectorAppMetadata}">
+                                    <TextBlock Text="{Binding L.DetailsLoading}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" IsVisible="{Binding IsDetailsLoading}" />
+                                    <Border Background="{StaticResource BgInputBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8"
+                                            IsVisible="{Binding ShowDetailsBody}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="METADATA" FontSize="9.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock Text="{Binding SelectedPackageDetails.Description}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                            <Grid ColumnDefinitions="82,*" RowDefinitions="Auto,Auto,Auto,Auto">
+                                                <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding L.DetailsPublisher}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2" />
+                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding DetailsPublisherDisplay}" FontSize="10.5" TextWrapping="Wrap" Margin="0,2" />
+
+                                                <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding L.DetailsLicense}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2" />
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding DetailsLicenseDisplay}" FontSize="10.5" TextWrapping="Wrap" Margin="0,2" />
+
+                                                <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding L.DetailsInstaller}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2" />
+                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding DetailsInstallerDisplay}" FontSize="10.5" TextWrapping="Wrap" Margin="0,2" />
+
+                                                <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding L.DetailsTags}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2" IsVisible="{Binding HasDetailsTags}" />
+                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding DetailsTagsDisplay}" FontSize="10.5" TextWrapping="Wrap" Margin="0,2" IsVisible="{Binding HasDetailsTags}" />
+                                            </Grid>
+                                            <Button Classes="uni-btn uni-btn-sm" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                                    IsVisible="{Binding HasDetailsHomepage}" Command="{Binding OpenDetailsHomepageCommand}">
+                                                <TextBlock Text="{Binding L.DetailsOpenHomepage}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- =========================================================
+                 3. FULL-WIDTH 26px BOTTOM ZED STATUSBAR
+                 ========================================================= -->
+            <Border Grid.Row="2"
+                    Background="{StaticResource BgChromeBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="0,1,0,0"
+                    Padding="12,0">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding IsWingetAvailable}" />
+                            <Ellipse Width="7" Height="7" Fill="{StaticResource AmberBrush}" IsVisible="{Binding ShowInstallWingetButton}" />
+                            <TextBlock Text="{Binding WingetStatusLabel}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Text="|" FontSize="11" Foreground="{StaticResource BorderStrongBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding AdminStatusLabel}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="|" FontSize="11" Foreground="{StaticResource BorderStrongBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding L.EnvPathScopeValue}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="|" FontSize="11" Foreground="{StaticResource BorderStrongBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding OutputDirPath}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" MaxWidth="260" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Classes="status-btn" ToolTip.Tip="{Binding L.ToggleTerminalTooltip}" Command="{Binding ToggleTerminalCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <TextBlock Text="&gt;_" Foreground="{StaticResource AccentBlueBrush}" FontWeight="Bold" FontSize="11" />
+                                <TextBlock Text="{Binding TerminalStatusText}" FontSize="11" />
+                                <TextBlock Text="{Binding TerminalToggleGlyph}" FontSize="9" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock Text="|" FontSize="11" Foreground="{StaticResource BorderStrongBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text=".NET 10 · Avalonia 11" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="|" FontSize="11" Foreground="{StaticResource BorderStrongBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding DisplayVersion}" FontSize="11" Foreground="{StaticResource GreenBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- =========================================================
+                 4. UAC ADMINISTRATOR CONFIRMATION MODAL OVERLAY
+                 ========================================================= -->
+            <Border Grid.Row="0" Grid.RowSpan="3"
+                    Background="#A6080A0E"
+                    IsVisible="{Binding IsUacModalOpen}">
+                <Border MaxWidth="460"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Background="{StaticResource BgSurfaceBrush}"
+                        BorderBrush="{StaticResource BorderStrongBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="22,18">
+                    <StackPanel Spacing="14">
+                        <Grid ColumnDefinitions="Auto,*">
+                            <Border Grid.Column="0" Width="36" Height="36" CornerRadius="8" Background="#2D2212" BorderBrush="{StaticResource AmberBrush}" BorderThickness="1" Margin="0,0,12,0">
+                                <PathIcon Width="18" Height="18" Foreground="{StaticResource AmberBrush}"
+                                          Data="M12 2L3 6v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6l-9-4zm0 11h-1V8h2v5h-1zm0 4h-1v-2h2v2h-1z" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="{Binding L.UacModalTitle}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding UacModalAppName}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AmberBrush}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock Text="{Binding UacModalMessage}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" LineHeight="18" />
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
+                            <Button Classes="uni-btn uni-btn-sm" Command="{Binding DismissUacModalCommand}">
+                                <TextBlock Text="{Binding L.BtnCancel}" />
+                            </Button>
+                            <Button Classes="uni-btn uni-btn-amber uni-btn-sm" Command="{Binding ConfirmRestartAsAdminCommand}">
+                                <TextBlock Text="{Binding L.BtnRestartNowAdmin}" />
+                            </Button>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Border>
+
+        </Grid>
+    </Border>
+</Window>

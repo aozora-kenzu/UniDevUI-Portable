@@ -1,0 +1,15 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+packages.conf
+essentials.conf
+ignored_updates.conf
+settings.json
+size_cache.json
+icon_database_v2.json
+app_update_cache.json
+dist/
+icon_cache/
+data/

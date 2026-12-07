@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/UniDevUI.App/UniDevUI.App.csproj" />
+    <Project Path="src/UniDevUI.Core/UniDevUI.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/UniDevUI.Core.Tests/UniDevUI.Core.Tests.csproj" />
+  </Folder>
+</Solution>

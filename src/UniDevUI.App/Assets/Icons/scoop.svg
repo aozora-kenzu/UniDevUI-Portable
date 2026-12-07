@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="scoopTop" x1="16" y1="8" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+    <linearGradient id="scoopCone" x1="20" y1="34" x2="44" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+  <path d="M18 33L32 58L46 33H18Z" fill="url(#scoopCone)" />
+  <path d="M23 36L32 52L41 36" stroke="#92400E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55" />
+  <circle cx="32" cy="24" r="15" fill="url(#scoopTop)" />
+  <path d="M15 29C15 25.5 18 23.5 21.5 24.5C24.5 25.5 26 27.5 29 27.5C32 27.5 34.5 25 38 25C41.5 25 44 27 46 27.5C47.8 28 49 29.8 49 32C49 34.2 47 36 44 36H20C16.8 36 15 33.2 15 29Z" fill="#38BDF8" />
+  <circle cx="26" cy="18" r="3" fill="#E0F2FE" opacity="0.65" />
+</svg>
