@@ -509,5 +509,17 @@ public sealed class PackageManagerHubTests
         Assert.Contains("FromBase64String", ps);
         var escaped = WindowsNotificationService.EscapeXml("A & B <v2>");
         Assert.Equal("A &amp; B &lt;v2&gt;", escaped);
+
+        var loc = new LocalizationService();
+        loc.SetLanguage("en");
+        Assert.Equal("Show UniDevUI", loc.TrayShowApp);
+        Assert.Equal("Check LTS Updates", loc.TrayCheckLts);
+        Assert.Contains("3 update(s) available", loc.FormatTrayUpdatesTooltip(3));
+
+        loc.SetLanguage("id");
+        Assert.Equal("Tampilkan UniDevUI", loc.TrayShowApp);
+        Assert.Equal("Cek Update LTS", loc.TrayCheckLts);
+        Assert.Equal("Keluar UniDevUI", loc.TrayQuitApp);
+        Assert.Contains("3 pembaruan tersedia", loc.FormatTrayUpdatesTooltip(3));
     }
 }

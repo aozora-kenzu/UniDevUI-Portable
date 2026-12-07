@@ -41,7 +41,7 @@ public sealed partial class TerminalLogRow : ObservableObject
 
 public sealed partial class MainWindowViewModel : ObservableObject
 {
-    public const string AppVersion = "2.0.0";
+    public const string AppVersion = "2.0.1";
 
     private readonly string _appDir;
     private readonly string _sizeCachePath;
@@ -120,6 +120,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public Action? RequestBeforeRestartRelease { get; set; }
     public Func<bool>? IsWindowHiddenInTray { get; set; }
     public Action<int, string, bool>? OnTrayUpdateStatusChanged { get; set; }
+    public Action? OnLanguageChanged { get; set; }
     public Action<string>? CopyTextToClipboard { get; set; }
 
     public IReadOnlyList<AutoCheckIntervalOption> AutoCheckIntervalOptions { get; } =
@@ -848,6 +849,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(WingetAcceleratorStatusText));
         OnPropertyChanged(nameof(WingetAcceleratorButtonText));
+        OnLanguageChanged?.Invoke();
     }
 
     partial void OnIsCheckingAppUpdateChanged(bool value)
@@ -1138,6 +1140,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(QueueHeaderText));
         OnPropertyChanged(nameof(WingetAcceleratorStatusText));
         OnPropertyChanged(nameof(WingetAcceleratorButtonText));
+        OnLanguageChanged?.Invoke();
     }
 
     [RelayCommand]

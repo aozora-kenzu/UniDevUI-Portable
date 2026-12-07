@@ -236,7 +236,16 @@ public sealed class LocalizationService : ObservableObject
     public string OpenGitHubBtn => Pick("Open GitHub", "Buka GitHub");
     public string ContactTelegramBtn => Pick("Contact Telegram", "Hubungi Telegram");
     public string TrayShowApp => Pick("Show UniDevUI", "Tampilkan UniDevUI");
-    public string TrayQuitApp => Pick("Quit", "Keluar");
+    public string TrayCheckLts => Pick("Check LTS Updates", "Cek Update LTS");
+    public string TrayRefreshCatalog => Pick("Refresh Catalog", "Muat Ulang Katalog");
+    public string TrayQuitApp => Pick("Quit UniDevUI", "Keluar UniDevUI");
+
+    public string FormatTrayUpdatesTooltip(int count) => count > 0
+        ? Pick($"UniDevUI v2 — {count} update(s) available", $"UniDevUI v2 — {count} pembaruan tersedia")
+        : "UniDevUI v2";
+
+    public string FormatTrayToastTitle(int count) =>
+        Pick($"UniDevUI v2 — {count} Update(s) Available", $"UniDevUI v2 — {count} Pembaruan Tersedia");
 
     public string RailLogs => Pick("Logs", "Log");
     public string LogsTitle => Pick("Activity & Terminal Logs", "Log Aktivitas & Terminal");

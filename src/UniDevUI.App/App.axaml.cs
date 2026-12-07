@@ -15,6 +15,11 @@ namespace UniDevUI.App;
 public sealed class App : Application
 {
     private TrayIcon? _trayIcon;
+    private NativeMenuItem? _trayShowItem;
+    private NativeMenuItem? _trayCheckLtsItem;
+    private NativeMenuItem? _trayRefreshItem;
+    private NativeMenuItem? _trayQuitItem;
+    private int _lastTrayUpdateCount;
     private WindowIcon? _baseTrayIcon;
     private byte[]? _baseTrayPngBytes;
     private MainWindow? _mainWindow;
@@ -43,6 +48,8 @@ public sealed class App : Application
             _vm.IsWindowHiddenInTray = () => _mainWindow is { IsVisible: false };
             _vm.OnTrayUpdateStatusChanged = (count, summary, notify) =>
                 Dispatcher.UIThread.Post(() => UpdateTrayUpdateBadge(count, summary, notify));
+            _vm.OnLanguageChanged = () =>
+                Dispatcher.UIThread.Post(RefreshTrayLocalization);
 
             SetupTrayIcon(desktop);
 
@@ -76,11 +83,11 @@ public sealed class App : Application
             using var baseIconMs = new MemoryStream(_baseTrayPngBytes, writable: false);
             _baseTrayIcon = new WindowIcon(baseIconMs);
 
-            var showItem = new NativeMenuItem("Show UniDevUI");
-            showItem.Click += (_, _) => Dispatcher.UIThread.Post(RestoreMainWindow);
+            _trayShowItem = new NativeMenuItem(_vm?.L.TrayShowApp ?? "Show UniDevUI");
+            _trayShowItem.Click += (_, _) => Dispatcher.UIThread.Post(RestoreMainWindow);
 
-            var checkLtsItem = new NativeMenuItem("Check LTS Updates");
-            checkLtsItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            _trayCheckLtsItem = new NativeMenuItem(_vm?.L.TrayCheckLts ?? "Check LTS Updates");
+            _trayCheckLtsItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
             {
                 RestoreMainWindow();
                 if (_vm?.CheckLtsUpdatesCommand.CanExecute(null) == true)
@@ -89,8 +96,8 @@ public sealed class App : Application
                 }
             });
 
-            var refreshItem = new NativeMenuItem("Refresh Catalog");
-            refreshItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            _trayRefreshItem = new NativeMenuItem(_vm?.L.TrayRefreshCatalog ?? "Refresh Catalog");
+            _trayRefreshItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
             {
                 if (_vm?.RefreshWindowsAppsCommand.CanExecute(null) == true)
                 {
@@ -98,20 +105,20 @@ public sealed class App : Application
                 }
             });
 
-            var quitItem = new NativeMenuItem("Quit UniDevUI");
-            quitItem.Click += (_, _) => Dispatcher.UIThread.Post(() => ShutdownApplication(desktop));
+            _trayQuitItem = new NativeMenuItem(_vm?.L.TrayQuitApp ?? "Quit UniDevUI");
+            _trayQuitItem.Click += (_, _) => Dispatcher.UIThread.Post(() => ShutdownApplication(desktop));
 
             var menu = new NativeMenu();
-            menu.Items.Add(showItem);
-            menu.Items.Add(checkLtsItem);
-            menu.Items.Add(refreshItem);
+            menu.Items.Add(_trayShowItem);
+            menu.Items.Add(_trayCheckLtsItem);
+            menu.Items.Add(_trayRefreshItem);
             menu.Items.Add(new NativeMenuItemSeparator());
-            menu.Items.Add(quitItem);
+            menu.Items.Add(_trayQuitItem);
 
             _trayIcon = new TrayIcon
             {
                 Icon = _baseTrayIcon,
-                ToolTipText = "UniDevUI v2",
+                ToolTipText = _vm?.L.FormatTrayUpdatesTooltip(0) ?? "UniDevUI v2",
                 IsVisible = true,
                 Menu = menu,
             };
@@ -119,6 +126,7 @@ public sealed class App : Application
 
             var icons = new TrayIcons { _trayIcon };
             TrayIcon.SetIcons(this, icons);
+            RefreshTrayLocalization();
         }
         catch
         {
@@ -146,8 +154,27 @@ public sealed class App : Application
         _mainWindow.Activate();
     }
 
+    private void RefreshTrayLocalization()
+    {
+        if (_vm is null)
+        {
+            return;
+        }
+
+        var l = _vm.L;
+        if (_trayShowItem is not null) _trayShowItem.Header = l.TrayShowApp;
+        if (_trayCheckLtsItem is not null) _trayCheckLtsItem.Header = l.TrayCheckLts;
+        if (_trayRefreshItem is not null) _trayRefreshItem.Header = l.TrayRefreshCatalog;
+        if (_trayQuitItem is not null) _trayQuitItem.Header = l.TrayQuitApp;
+        if (_trayIcon is not null) _trayIcon.ToolTipText = l.FormatTrayUpdatesTooltip(_lastTrayUpdateCount);
+    }
+
     private void UpdateTrayUpdateBadge(int totalUpdates, string summary, bool sendDesktopNotification)
     {
+        _lastTrayUpdateCount = totalUpdates;
+        var tooltipText = _vm?.L.FormatTrayUpdatesTooltip(totalUpdates)
+            ?? (totalUpdates > 0 ? $"UniDevUI v2 — {totalUpdates} update(s) available" : "UniDevUI v2");
+
         if (_trayIcon is not null)
         {
             try
@@ -181,12 +208,12 @@ public sealed class App : Application
                             _trayIcon.Icon = new WindowIcon(badgedMs);
                         }
                     }
-                    _trayIcon.ToolTipText = $"UniDevUI v2 — {totalUpdates} update tersedia";
+                    _trayIcon.ToolTipText = tooltipText;
                 }
                 else if (_baseTrayIcon is not null)
                 {
                     _trayIcon.Icon = _baseTrayIcon;
-                    _trayIcon.ToolTipText = "UniDevUI v2";
+                    _trayIcon.ToolTipText = tooltipText;
                 }
             }
             catch
@@ -197,9 +224,9 @@ public sealed class App : Application
 
         if (sendDesktopNotification && totalUpdates > 0 && !string.IsNullOrWhiteSpace(summary))
         {
-            WindowsNotificationService.ShowDesktopNotification(
-                $"UniDevUI v2 — {totalUpdates} Update Tersedia",
-                summary);
+            var toastTitle = _vm?.L.FormatTrayToastTitle(totalUpdates)
+                ?? $"UniDevUI v2 — {totalUpdates} Update(s) Available";
+            WindowsNotificationService.ShowDesktopNotification(toastTitle, summary);
         }
     }
 
