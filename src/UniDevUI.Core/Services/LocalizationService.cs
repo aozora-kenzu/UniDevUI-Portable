@@ -256,4 +256,5 @@ public sealed class LocalizationService : ObservableObject
     public string AutoCheckDelayLabel => Pick("Background check interval (System Tray)", "Interval cek otomatis (System Tray)");
     public string UacModalTitle => Pick("Administrator Privileges Required (UAC)", "Memerlukan Akses Administrator (UAC)");
     public string BtnRestartNowAdmin => Pick("Restart as Administrator", "Restart sebagai Administrator");
+    public string PathBtnRestore => Pick("Restore Previous PATH", "Pulihkan PATH Sebelumnya");
 }

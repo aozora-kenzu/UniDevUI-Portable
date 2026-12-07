@@ -131,4 +131,44 @@ public sealed class PackagesConfigServiceTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void ParseAndUpdateVersionsIgnoreAndPreserveNonVersionUrlKeys()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-v2-h5-");
+        try
+        {
+            var path = PackagesConfigService.ConfigPath(tempDir.FullName);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, """
+                [node]
+                name = Node.js
+                homepage = https://nodejs.org
+                win-x64 = https://example.com/should-not-be-version.zip
+                version 22.0.0 = https://nodejs.org/dist/v22.0.0/node-v22.0.0-win-x64.zip
+                """);
+
+            var (pkgs, warnings) = PackagesConfigService.ParseFile(path);
+            var node = Assert.Single(pkgs);
+            var ver = Assert.Single(node.Versions);
+            Assert.Equal("22.0.0", ver.Version);
+            Assert.Contains(warnings, w => w.Contains("homepage", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(warnings, w => w.Contains("win-x64", StringComparison.OrdinalIgnoreCase));
+
+            PackagesConfigService.UpdateVersionsInFile(path, new Dictionary<string, List<VersionEntry>>
+            {
+                ["node"] = [new VersionEntry("24.0.0", "https://nodejs.org/dist/v24.0.0/node-v24.0.0-win-x64.zip")],
+            });
+
+            var updatedRaw = File.ReadAllText(path);
+            Assert.Contains("homepage = https://nodejs.org", updatedRaw);
+            Assert.Contains("win-x64 = https://example.com/should-not-be-version.zip", updatedRaw);
+            Assert.Contains("version 24.0.0 = https://nodejs.org/dist/v24.0.0/node-v24.0.0-win-x64.zip", updatedRaw);
+            Assert.DoesNotContain("22.0.0", updatedRaw);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
 }

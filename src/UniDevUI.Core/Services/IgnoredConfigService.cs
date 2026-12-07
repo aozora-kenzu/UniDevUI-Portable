@@ -22,7 +22,7 @@ public static class IgnoredConfigService
             }
             else
             {
-                File.WriteAllText(confPath, DefaultIgnoredConf(), new UTF8Encoding(false));
+                AtomicFileService.WriteAllTextAtomic(confPath, DefaultIgnoredConf());
             }
         }
         return confPath;
@@ -271,6 +271,6 @@ public static class IgnoredConfigService
             }
         }
         sb.Append("\r\n");
-        File.WriteAllText(confPath, sb.ToString(), new UTF8Encoding(false));
+        AtomicFileService.WriteAllTextAtomic(confPath, sb.ToString());
     }
 }

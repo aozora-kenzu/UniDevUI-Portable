@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using UniDevUI.Core.Models;
@@ -17,7 +18,9 @@ public sealed record AppUpdateInfo(
     long AssetSize,
     string ReleaseNotes,
     string CheckedAtText,
-    string StatusMessage);
+    string StatusMessage,
+    string ChecksumAssetUrl = "",
+    string ExpectedSha256 = "");
 
 public static class AppUpdaterService
 {
@@ -74,7 +77,7 @@ public static class AppUpdaterService
         var htmlUrl = root.TryGetProperty("html_url", out var hp) ? (hp.GetString() ?? RepoUrl).Trim() : RepoUrl;
         var notes = root.TryGetProperty("body", out var bp) ? (bp.GetString() ?? string.Empty).Trim() : string.Empty;
 
-        var (assetUrl, assetName, assetSize) = SelectBestPortableAsset(root);
+        var (assetUrl, assetName, assetSize, expectedSha256, checksumAssetUrl) = SelectBestPortableAsset(root);
         var updateAvail = !string.IsNullOrEmpty(latestVer) && CompareAppVersions(currentVersion, latestVer) < 0;
 
         return new AppUpdateInfo(
@@ -87,7 +90,9 @@ public static class AppUpdaterService
             assetSize,
             notes,
             checkedAt ?? DateTime.Now.ToString("HH:mm:ss"),
-            string.Empty);
+            string.Empty,
+            checksumAssetUrl,
+            expectedSha256);
     }
 
     public static int CompareAppVersions(string currentVer, string latestVer)
@@ -115,26 +120,45 @@ public static class AppUpdaterService
         return dash >= 0 ? t[..dash] : t;
     }
 
-    private static (string Url, string Name, long Size) SelectBestPortableAsset(JsonElement releaseRoot)
+    private static (string Url, string Name, long Size, string DigestSha256, string ChecksumAssetUrl) SelectBestPortableAsset(JsonElement releaseRoot)
     {
         if (!releaseRoot.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
         {
-            return (string.Empty, string.Empty, 0);
+            return (string.Empty, string.Empty, 0, string.Empty, string.Empty);
         }
 
-        string bestExeUrl = string.Empty, bestExeName = string.Empty;
+        string bestExeUrl = string.Empty, bestExeName = string.Empty, bestExeDigest = string.Empty;
         long bestExeSize = 0;
-        string bestZipUrl = string.Empty, bestZipName = string.Empty;
+        string bestZipUrl = string.Empty, bestZipName = string.Empty, bestZipDigest = string.Empty;
         long bestZipSize = 0;
+
+        var checksumAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var asset in assets.EnumerateArray())
         {
             var name = asset.TryGetProperty("name", out var np) ? (np.GetString() ?? string.Empty).Trim() : string.Empty;
             var url = asset.TryGetProperty("browser_download_url", out var up) ? (up.GetString() ?? string.Empty).Trim() : string.Empty;
             var size = asset.TryGetProperty("size", out var sp) && sp.TryGetInt64(out var sVal) ? sVal : 0;
+            var digest = asset.TryGetProperty("digest", out var dp) ? (dp.GetString() ?? string.Empty).Trim() : string.Empty;
+            if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            {
+                digest = digest["sha256:".Length..].Trim().ToLowerInvariant();
+            }
+            else
+            {
+                digest = string.Empty;
+            }
 
             if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(url))
             {
+                continue;
+            }
+
+            if (name.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("checksums.txt", StringComparison.OrdinalIgnoreCase))
+            {
+                checksumAssets[name] = url;
                 continue;
             }
 
@@ -145,6 +169,7 @@ public static class AppUpdaterService
                     bestExeUrl = url;
                     bestExeName = name;
                     bestExeSize = size;
+                    bestExeDigest = digest;
                 }
             }
             else if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
@@ -155,12 +180,77 @@ public static class AppUpdaterService
                 bestZipUrl = url;
                 bestZipName = name;
                 bestZipSize = size;
+                bestZipDigest = digest;
+            }
+        }
+
+        var chosenName = !string.IsNullOrEmpty(bestExeUrl) ? bestExeName : bestZipName;
+        var checksumUrl = string.Empty;
+        if (!string.IsNullOrEmpty(chosenName))
+        {
+            if (checksumAssets.TryGetValue(chosenName + ".sha256", out var perFileUrl))
+            {
+                checksumUrl = perFileUrl;
+            }
+            else if (checksumAssets.TryGetValue("SHA256SUMS.txt", out var sumsUrl))
+            {
+                checksumUrl = sumsUrl;
+            }
+            else if (checksumAssets.TryGetValue("checksums.txt", out var chkUrl))
+            {
+                checksumUrl = chkUrl;
             }
         }
 
         return !string.IsNullOrEmpty(bestExeUrl)
-            ? (bestExeUrl, bestExeName, bestExeSize)
-            : (bestZipUrl, bestZipName, bestZipSize);
+            ? (bestExeUrl, bestExeName, bestExeSize, bestExeDigest, checksumUrl)
+            : (bestZipUrl, bestZipName, bestZipSize, bestZipDigest, checksumUrl);
+    }
+
+    public static string ParseSha256FromChecksumFile(string content, string targetFileName)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return string.Empty;
+        }
+
+        var lines = content.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var line in lines)
+        {
+            var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) continue;
+
+            var candidateHash = parts[0].Trim();
+            if (!IsValidSha256Hex(candidateHash)) continue;
+
+            if (parts.Length == 1 && lines.Length == 1)
+            {
+                return candidateHash.ToLowerInvariant();
+            }
+
+            if (parts.Length >= 2)
+            {
+                var filePart = parts[^1].Trim().TrimStart('*');
+                var basePart = Path.GetFileName(filePart);
+                if (string.Equals(basePart, targetFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidateHash.ToLowerInvariant();
+                }
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static bool IsValidSha256Hex(string s)
+    {
+        if (s.Length != 64) return false;
+        foreach (var ch in s)
+        {
+            var isHex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+            if (!isHex) return false;
+        }
+        return true;
     }
 
     public static async Task DownloadAndSchedulePortableRestartAsync(
@@ -179,6 +269,21 @@ public static class AppUpdaterService
             throw new FileNotFoundException("Current UniDevUI executable path could not be resolved.", currentExePath);
         }
 
+        var expectedSha256 = (info.ExpectedSha256 ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(expectedSha256) && !string.IsNullOrWhiteSpace(info.ChecksumAssetUrl))
+        {
+            using var chkReq = new HttpRequestMessage(HttpMethod.Get, info.ChecksumAssetUrl);
+            using var chkResp = await Http.SendAsync(chkReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            chkResp.EnsureSuccessStatusCode();
+            var chkText = await chkResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            expectedSha256 = ParseSha256FromChecksumFile(chkText, info.AssetName);
+        }
+
+        if (!IsValidSha256Hex(expectedSha256))
+        {
+            throw new InvalidDataException("Release does not provide a valid SHA-256 checksum; update aborted for security.");
+        }
+
         var exeDir = Path.GetDirectoryName(currentExePath)!;
         var tempWorkDir = Path.Combine(Path.GetTempPath(), $"UniDevUI_Update_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempWorkDir);
@@ -193,7 +298,14 @@ public static class AppUpdaterService
             info.AssetName,
             onProgress,
             log,
-            ct).ConfigureAwait(false);
+            maxBytes: 256L * 1024 * 1024,
+            expectedSha256: expectedSha256,
+            expectedSize: info.AssetSize > 0 ? info.AssetSize : null,
+            ct: ct).ConfigureAwait(false);
+
+        log?.Invoke("OK",
+            $"SHA-256 integrity verified ({expectedSha256[..12]}...).",
+            $"Integritas SHA-256 terverifikasi ({expectedSha256[..12]}...).");
 
         var stagedExePath = currentExePath + ".new";
         if (downloadedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
@@ -210,9 +322,11 @@ public static class AppUpdaterService
         else
         {
             File.Copy(downloadedPath, stagedExePath, overwrite: true);
+            ArchiveService.VerifyFileIntegrity(stagedExePath, expectedSha256, info.AssetSize > 0 ? info.AssetSize : null);
         }
 
         ValidatePeExecutable(stagedExePath);
+        VerifyAuthenticodeIfSigned(stagedExePath, log);
 
         try
         {
@@ -234,18 +348,38 @@ public static class AppUpdaterService
         psScript.AppendLine("    Start-Sleep -Milliseconds 250");
         psScript.AppendLine("}");
         psScript.AppendLine("Start-Sleep -Milliseconds 300");
+        psScript.AppendLine("$updated = $false");
+        psScript.AppendLine("$lastError = ''");
         psScript.AppendLine("for ($attempt = 0; $attempt -lt 10; $attempt++) {");
         psScript.AppendLine("    try {");
         psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
         psScript.AppendLine("        if (Test-Path $currentExe) { Move-Item -LiteralPath $currentExe -Destination $backupExe -Force }");
         psScript.AppendLine("        Move-Item -LiteralPath $stagedExe -Destination $currentExe -Force");
+        psScript.AppendLine("        $selfTest = Start-Process -FilePath $currentExe -ArgumentList '--self-test' -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden");
+        psScript.AppendLine("        if ($selfTest.ExitCode -ne 0) { throw \"New binary failed self-test with exit code $($selfTest.ExitCode)\" }");
+        psScript.AppendLine("        $launched = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru");
+        psScript.AppendLine("        Start-Sleep -Seconds 2");
+        psScript.AppendLine("        if ($launched.HasExited -and $launched.ExitCode -ne 0) { throw \"New binary exited unexpectedly with code $($launched.ExitCode)\" }");
         psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
-        psScript.AppendLine("        Start-Process -FilePath $currentExe -WorkingDirectory $workDir");
+        psScript.AppendLine("        $updated = $true");
         psScript.AppendLine("        break");
         psScript.AppendLine("    } catch {");
-        psScript.AppendLine("        if ((-not (Test-Path $currentExe)) -and (Test-Path $backupExe)) { Move-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("        $lastError = $_.Exception.Message");
+        psScript.AppendLine("        if (Test-Path $backupExe) {");
+        psScript.AppendLine("            if (Test-Path $currentExe) { Remove-Item -LiteralPath $currentExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("            Move-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue");
+        psScript.AppendLine("        }");
         psScript.AppendLine("        Start-Sleep -Milliseconds 350");
         psScript.AppendLine("    }");
+        psScript.AppendLine("}");
+        psScript.AppendLine("if (-not $updated) {");
+        psScript.AppendLine("    try {");
+        psScript.AppendLine("        $dataDir = Join-Path $workDir 'data'");
+        psScript.AppendLine("        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null");
+        psScript.AppendLine("        $errFile = Join-Path $dataDir 'update_error.log'");
+        psScript.AppendLine("        \"[$(Get-Date -Format 'o')] Update failed and rolled back: $lastError\" | Add-Content -LiteralPath $errFile -Encoding UTF8");
+        psScript.AppendLine("    } catch {}");
+        psScript.AppendLine("    if (Test-Path $currentExe) { Start-Process -FilePath $currentExe -WorkingDirectory $workDir }");
         psScript.AppendLine("}");
         psScript.AppendLine($"Remove-Item -LiteralPath '{EscapeSingleQuotes(scriptPath)}' -Force -ErrorAction SilentlyContinue");
 
@@ -287,4 +421,107 @@ public static class AppUpdaterService
     }
 
     private static string EscapeSingleQuotes(string s) => s.Replace("'", "''", StringComparison.Ordinal);
+
+    private static void VerifyAuthenticodeIfSigned(string exePath, BiLogger? log)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var fileInfo = new WinTrustFileInfo(exePath);
+        var trustData = new WinTrustData(fileInfo);
+        try
+        {
+            var actionGuid = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+            var result = WinVerifyTrust(IntPtr.Zero, actionGuid, ref trustData);
+            const uint TrustENoSignature = 0x800B0100;
+            if (result == 0)
+            {
+                log?.Invoke("OK", "Authenticode signature verified.", "Tanda tangan Authenticode terverifikasi.");
+            }
+            else if (result == TrustENoSignature)
+            {
+                log?.Invoke("INFO",
+                    "Release binary is unsigned; SHA-256 checksum verified.",
+                    "Binary rilis tidak memiliki sertifikat Authenticode; SHA-256 terverifikasi.");
+            }
+            else
+            {
+                throw new InvalidDataException($"Authenticode verification failed (0x{result:X8}).");
+            }
+        }
+        finally
+        {
+            trustData.Dispose();
+            fileInfo.Dispose();
+        }
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
+    private static extern uint WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WinTrustData pWVTData);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private sealed class WinTrustFileInfo : IDisposable
+    {
+        public uint StructSize = (uint)Marshal.SizeOf<WinTrustFileInfo>();
+        public IntPtr FilePath;
+        public IntPtr FileHandle = IntPtr.Zero;
+        public IntPtr KnownSubject = IntPtr.Zero;
+
+        public WinTrustFileInfo(string path) => FilePath = Marshal.StringToCoTaskMemAuto(path);
+        public void Dispose()
+        {
+            if (FilePath != IntPtr.Zero)
+            {
+                Marshal.FreeCoTaskMem(FilePath);
+                FilePath = IntPtr.Zero;
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustData : IDisposable
+    {
+        public uint StructSize;
+        public IntPtr PolicyCallbackData;
+        public IntPtr SIPClientData;
+        public uint UIChoice;
+        public uint RevocationChecks;
+        public uint UnionChoice;
+        public IntPtr FileInfoPtr;
+        public uint StateAction;
+        public IntPtr StateData;
+        public IntPtr URLReference;
+        public uint ProvFlags;
+        public uint UIContext;
+        public IntPtr SignatureSettings;
+
+        public WinTrustData(WinTrustFileInfo fileInfo)
+        {
+            StructSize = (uint)Marshal.SizeOf<WinTrustData>();
+            PolicyCallbackData = IntPtr.Zero;
+            SIPClientData = IntPtr.Zero;
+            UIChoice = 2; // WTD_UI_NONE
+            RevocationChecks = 0; // WTD_REVOKE_NONE
+            UnionChoice = 1; // WTD_CHOICE_FILE
+            FileInfoPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<WinTrustFileInfo>());
+            Marshal.StructureToPtr(fileInfo, FileInfoPtr, false);
+            StateAction = 0; // WTD_STATEACTION_IGNORE
+            StateData = IntPtr.Zero;
+            URLReference = IntPtr.Zero;
+            ProvFlags = 0x00000080; // WTD_CACHE_ONLY_URL_RETRIEVAL
+            UIContext = 0;
+            SignatureSettings = IntPtr.Zero;
+        }
+
+        public void Dispose()
+        {
+            if (FileInfoPtr != IntPtr.Zero)
+            {
+                Marshal.FreeCoTaskMem(FileInfoPtr);
+                FileInfoPtr = IntPtr.Zero;
+            }
+        }
+    }
 }

@@ -150,6 +150,8 @@ public static partial class ConPtyRunner
         return true;
     }
 
+    public static readonly TimeSpan DefaultConPtyTimeout = TimeSpan.FromMinutes(30);
+
     public static async Task RunWithConPtyAsync(
         string detailPrefix,
         long knownTotal,
@@ -157,12 +159,62 @@ public static partial class ConPtyRunner
         Action<ProgressEvent>? onProgress,
         string exe,
         IReadOnlyList<string> args,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TimeSpan? timeout = null)
     {
+        var effectiveTimeout = timeout ?? DefaultConPtyTimeout;
         nint inRead = 0, inWrite = 0, outRead = 0, outWrite = 0;
         nint hPc = 0;
         nint attrList = 0;
         nint hProcess = 0;
+        uint childPid = 0;
+        var handleLock = new object();
+
+        void ClosePseudoConsoleAndInputOnce()
+        {
+            nint pcToClose;
+            nint inToClose;
+            lock (handleLock)
+            {
+                pcToClose = hPc;
+                hPc = 0;
+                inToClose = inWrite;
+                inWrite = 0;
+            }
+            if (pcToClose != 0)
+            {
+                ClosePseudoConsole(pcToClose);
+            }
+            if (inToClose != 0)
+            {
+                CloseHandle(inToClose);
+            }
+        }
+
+        void TerminateChildTree()
+        {
+            var pid = childPid;
+            if (pid != 0)
+            {
+                try
+                {
+                    using var p = Process.GetProcessById(unchecked((int)pid));
+                    p.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Process may have already exited or access denied; fall back to handle terminate.
+                }
+            }
+
+            lock (handleLock)
+            {
+                if (hProcess != 0)
+                {
+                    TerminateProcess(hProcess, 1);
+                }
+            }
+        }
 
         try
         {
@@ -234,37 +286,39 @@ public static partial class ConPtyRunner
             }
 
             hProcess = pi.hProcess;
+            childPid = pi.dwProcessId;
             CloseHandle(pi.hThread);
             DeleteProcThreadAttributeList(attrList);
             Marshal.FreeHGlobal(attrList);
             attrList = 0;
 
-            using var ctReg = ct.Register(() =>
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (effectiveTimeout > TimeSpan.Zero && effectiveTimeout != Timeout.InfiniteTimeSpan)
             {
-                if (hProcess != 0)
-                {
-                    TerminateProcess(hProcess, 1);
-                }
+                timeoutCts.CancelAfter(effectiveTimeout);
+            }
+
+            using var ctReg = timeoutCts.Token.Register(() =>
+            {
+                TerminateChildTree();
+                ClosePseudoConsoleAndInputOnce();
             });
 
             var exitCodeTask = Task.Run(() =>
             {
-                WaitForSingleObject(hProcess, Infinite);
-                GetExitCodeProcess(hProcess, out var code);
-                if (hPc != 0)
+                var procHandle = Volatile.Read(ref hProcess);
+                if (procHandle != 0)
                 {
-                    ClosePseudoConsole(hPc);
-                    hPc = 0;
+                    WaitForSingleObject(procHandle, Infinite);
+                    GetExitCodeProcess(procHandle, out var code);
+                    ClosePseudoConsoleAndInputOnce();
+                    return unchecked((int)code);
                 }
-                if (inWrite != 0)
-                {
-                    CloseHandle(inWrite);
-                    inWrite = 0;
-                }
-                return unchecked((int)code);
+                ClosePseudoConsoleAndInputOnce();
+                return -1;
             }, CancellationToken.None);
 
-            await Task.Run(() =>
+            var readerTask = Task.Run(() =>
             {
                 using var safeOut = new SafeFileHandle(outRead, ownsHandle: true);
                 outRead = 0;
@@ -275,9 +329,17 @@ public static partial class ConPtyRunner
                 var decoder = Encoding.UTF8.GetDecoder();
                 var charBuf = new char[4096];
 
-                while (true)
+                while (!timeoutCts.IsCancellationRequested)
                 {
-                    var read = fs.Read(buf, 0, buf.Length);
+                    int read;
+                    try
+                    {
+                        read = fs.Read(buf, 0, buf.Length);
+                    }
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException && timeoutCts.IsCancellationRequested)
+                    {
+                        break;
+                    }
                     if (read <= 0)
                     {
                         break;
@@ -304,16 +366,22 @@ public static partial class ConPtyRunner
                     }
                 }
 
-                if (pending.Length > 0)
+                if (pending.Length > 0 && !timeoutCts.IsCancellationRequested)
                 {
                     foreach (var frame in SplitConsoleFrames(pending.ToString()))
                     {
                         state.HandleLine(frame);
                     }
                 }
-            }, CancellationToken.None).ConfigureAwait(false);
+            }, CancellationToken.None);
 
+            await Task.WhenAll(readerTask, exitCodeTask).ConfigureAwait(false);
             var exitCode = await exitCodeTask.ConfigureAwait(false);
+
+            if (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"winget command timed out after {effectiveTimeout.TotalMinutes:0.#} minutes.");
+            }
             ct.ThrowIfCancellationRequested();
 
             if (exitCode != 0)
@@ -328,12 +396,18 @@ public static partial class ConPtyRunner
                 DeleteProcThreadAttributeList(attrList);
                 Marshal.FreeHGlobal(attrList);
             }
-            if (hPc != 0) ClosePseudoConsole(hPc);
+            ClosePseudoConsoleAndInputOnce();
             if (inRead != 0) CloseHandle(inRead);
-            if (inWrite != 0) CloseHandle(inWrite);
             if (outRead != 0) CloseHandle(outRead);
             if (outWrite != 0) CloseHandle(outWrite);
-            if (hProcess != 0) CloseHandle(hProcess);
+            lock (handleLock)
+            {
+                if (hProcess != 0)
+                {
+                    CloseHandle(hProcess);
+                    hProcess = 0;
+                }
+            }
         }
     }
 

@@ -85,6 +85,7 @@ public static class WingetSettingsService
             }
             catch
             {
+                AtomicFileService.PreserveCorruptFile(path);
                 root = [];
             }
         }
@@ -116,16 +117,8 @@ public static class WingetSettingsService
         }
         root["network"] = network;
 
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
         var json = root.ToJsonString(WriteOpts) + Environment.NewLine;
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, json, new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        AtomicFileService.WriteAllTextAtomic(path, json);
 
         return InspectStatus(path);
     }

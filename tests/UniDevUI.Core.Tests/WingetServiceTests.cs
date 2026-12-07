@@ -230,4 +230,31 @@ public sealed class WingetServiceTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void ParseWingetTableSupportsLocalizedHeadersAndRejectsUnrecognizedShowErrors()
+    {
+        var germanSample = """
+            Name                        ID                     Version   Verfügbar   Quelle
+            -----------------------------------------------------------------------------------
+            Git                         Git.Git                2.47.0    2.48.0      winget
+            7-Zip 24.09 (x64)           7zip.7zip              24.09                 winget
+            """;
+
+        var rows = WingetService.ParseWingetTable(germanSample);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("Git.Git", rows[0].Id);
+        Assert.Equal("2.48.0", rows[0].Available);
+        Assert.Equal("winget", rows[0].Source);
+        Assert.Equal("7zip.7zip", rows[1].Id);
+        Assert.Equal(string.Empty, rows[1].Available);
+        Assert.Equal("winget", rows[1].Source);
+
+        var errorShow = """
+            Error: Package matching input criteria was not found
+            Detail: Source winget unreachable
+            """;
+        var det = WingetService.ParseWingetShowOutput(errorShow, "Foo.Bar", "winget");
+        Assert.False(det.Loaded);
+    }
 }

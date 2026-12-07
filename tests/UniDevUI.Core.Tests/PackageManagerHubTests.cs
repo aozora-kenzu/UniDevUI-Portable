@@ -521,5 +521,54 @@ public sealed class PackageManagerHubTests
         Assert.Equal("Cek Update LTS", loc.TrayCheckLts);
         Assert.Equal("Keluar UniDevUI", loc.TrayQuitApp);
         Assert.Contains("3 pembaruan tersedia", loc.FormatTrayUpdatesTooltip(3));
+
+        var chkContent = """
+            aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbccccccccccccccccdddddddddddddddd  UniDevUI.exe
+            1111111111111111222222222222222233333333333333334444444444444444  UniDevUI-v2.0.1-win-x64.zip
+            """;
+        var parsedHash = AppUpdaterService.ParseSha256FromChecksumFile(chkContent, "UniDevUI-v2.0.1-win-x64.zip");
+        Assert.Equal("1111111111111111222222222222222233333333333333334444444444444444", parsedHash);
+        Assert.Equal(string.Empty, AppUpdaterService.ParseSha256FromChecksumFile(chkContent, "other.exe"));
+
+        var parsedRelease = AppUpdaterService.ParseReleaseJson("""
+            {
+              "tag_name": "v2.0.2",
+              "html_url": "https://github.com/aozora-kenzu/UniDevUI-Portable/releases/tag/v2.0.2",
+              "assets": [
+                {
+                  "name": "UniDevUI.exe",
+                  "browser_download_url": "https://example.com/UniDevUI.exe",
+                  "size": 40500000,
+                  "digest": "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://example.com/SHA256SUMS.txt",
+                  "size": 175
+                }
+              ]
+            }
+            """, "2.0.1", "12:00:00");
+        Assert.True(parsedRelease.UpdateAvailable);
+        Assert.Equal("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", parsedRelease.ExpectedSha256);
+        Assert.Equal("https://example.com/SHA256SUMS.txt", parsedRelease.ChecksumAssetUrl);
+    }
+
+    [Fact]
+    public void IsSafePackageIdValidatesScopedScoopAndRejectsInjection()
+    {
+        Assert.True(PackageManagerHubService.IsSafePackageId("npm", "@biomejs/biome"));
+        Assert.True(PackageManagerHubService.IsSafePackageId("pnpm", "typescript"));
+        Assert.True(PackageManagerHubService.IsSafePackageId("bun", "@types/node"));
+        Assert.True(PackageManagerHubService.IsSafePackageId("scoop", "extras/vscode"));
+        Assert.True(PackageManagerHubService.IsSafePackageId("pip", "httpie"));
+        Assert.True(PackageManagerHubService.IsSafePackageId("psgallery", "Terminal-Icons"));
+
+        Assert.False(PackageManagerHubService.IsSafePackageId("npm", "-flag-injection"));
+        Assert.False(PackageManagerHubService.IsSafePackageId("npm", "pkg && calc.exe"));
+        Assert.False(PackageManagerHubService.IsSafePackageId("scoop", "../../evil"));
+        Assert.False(PackageManagerHubService.IsSafePackageId("pip", "pkg;whoami"));
+        Assert.False(PackageManagerHubService.IsSafePackageId("psgallery", "PSReadLine' ; calc"));
+        Assert.False(PackageManagerHubService.IsSafePackageId("choco", ""));
     }
 }

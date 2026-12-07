@@ -77,4 +77,62 @@ public sealed class PathManagerServiceTests
         Assert.Equal(2, kept.Count);
         Assert.Equal(2, cleaned.Count); // C:\a\ duplicate + C:\Missing missing
     }
+
+    [Fact]
+    public void ValidatePathLengthBackupAndShellValidatorEnforceSecurityBounds()
+    {
+        Assert.False(PathManagerService.ValidatePathLength(@"C:\Tools;C:\AppPath\node\24.0.0"));
+        Assert.True(PathManagerService.ValidatePathLength(new string('A', PathManagerService.WarnPathLength + 10)));
+        Assert.Throws<InvalidOperationException>(() =>
+            PathManagerService.ValidatePathLength(new string('A', PathManagerService.MaxPathLength + 1)));
+
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-pathbak-");
+        try
+        {
+            var backupFile = Path.Combine(tempDir.FullName, "path_backup.json");
+            Assert.False(PathManagerService.HasPreviousPathBackup(backupFile));
+
+            PathManagerService.SavePathBackup(@"C:\Alpha;%USERPROFILE%\bin", Microsoft.Win32.RegistryValueKind.ExpandString, backupFile);
+            Assert.True(PathManagerService.HasPreviousPathBackup(backupFile));
+            var loaded = PathManagerService.LoadPathBackup(backupFile);
+            Assert.NotNull(loaded);
+            Assert.Equal(@"C:\Alpha;%USERPROFILE%\bin", loaded!.RawPath);
+
+            Assert.True(ShellLaunchValidator.TryValidateHttpUrl("https://github.com/aozora-kenzu/UniDevUI-Portable", out _));
+            Assert.False(ShellLaunchValidator.TryValidateHttpUrl("ms-msdt:/id PCWDiagnostic", out _));
+            Assert.False(ShellLaunchValidator.TryValidateHttpUrl("file:///C:/Windows/win.ini", out _));
+
+            var sampleFile = Path.Combine(tempDir.FullName, "test.conf");
+            File.WriteAllText(sampleFile, "ok");
+            Assert.True(ShellLaunchValidator.TryValidateExistingPath(sampleFile, out _));
+            Assert.False(ShellLaunchValidator.TryValidateExistingPath("ms-settings:windowsupdate", out _));
+            Assert.False(ShellLaunchValidator.TryValidateExistingPath(Path.Combine(tempDir.FullName, "nonexistent.conf"), out _));
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FilterCleanPathEntriesPreservesUnmountedDirsAndStripsMalformedDuplicates()
+    {
+        var entries = new List<string>
+        {
+            @"E:\RemovableDrive\bin",
+            @"%USERPROFILE%\.cargo\bin",
+            @"E:\RemovableDrive\bin\",
+            "bad|pipe>path",
+            "   ",
+        };
+
+        Assert.True(PathManagerService.IsMalformedPathEntry("bad|pipe>path"));
+        Assert.False(PathManagerService.IsMalformedPathEntry(@"%USERPROFILE%\.cargo\bin"));
+
+        var (kept, removed) = PathManagerService.FilterCleanPathEntries(entries, existsFn: null, PathManagerService.ExpandPathEntry);
+        Assert.Equal(2, kept.Count);
+        Assert.Equal(@"E:\RemovableDrive\bin", kept[0]);
+        Assert.Equal(@"%USERPROFILE%\.cargo\bin", kept[1]);
+        Assert.Equal(3, removed.Count); // duplicate E:\RemovableDrive\bin\, bad|pipe>path, whitespace
+    }
 }

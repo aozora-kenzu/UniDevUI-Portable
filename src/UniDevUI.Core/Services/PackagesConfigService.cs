@@ -21,7 +21,7 @@ public static class PackagesConfigService
             }
             else
             {
-                File.WriteAllText(confPath, DefaultPackagesConf(), new UTF8Encoding(false));
+                AtomicFileService.WriteAllTextAtomic(confPath, DefaultPackagesConf());
             }
         }
         return confPath;
@@ -132,15 +132,9 @@ public static class PackagesConfigService
                         }
                         current.Versions.Add(new VersionEntry(ver, val));
                     }
-                    else if (IsLikelyUrl(val))
+                    else
                     {
-                        var ver = key.TrimStart('*');
-                        var dashIdx = ver.IndexOf('-');
-                        if (dashIdx >= 0 && dashIdx + 1 < ver.Length)
-                        {
-                            ver = ver[(dashIdx + 1)..];
-                        }
-                        current.Versions.Add(new VersionEntry(ver, val));
+                        warnings.Add($"Line {lineNum}: unknown key '{key}' ignored");
                     }
                     break;
             }
@@ -177,7 +171,7 @@ public static class PackagesConfigService
 
         var existingRaw = File.ReadAllText(confPath).TrimEnd('\r', '\n');
         var combined = existingRaw + appendText + "\r\n";
-        File.WriteAllText(confPath, combined, new UTF8Encoding(false));
+        AtomicFileService.WriteAllTextAtomic(confPath, combined);
         return added;
     }
 
@@ -241,7 +235,7 @@ public static class PackagesConfigService
         }
 
         var content = string.Join("\r\n", outLines);
-        File.WriteAllText(confPath, content, new UTF8Encoding(false));
+        AtomicFileService.WriteAllTextAtomic(confPath, content);
     }
 
     private static bool IsVersionLine(string trimmed)
@@ -256,8 +250,7 @@ public static class PackagesConfigService
             return false;
         }
         var key = trimmed[..eqIdx].Trim();
-        var val = trimmed[(eqIdx + 1)..].Trim();
-        return key.StartsWith("version ", StringComparison.OrdinalIgnoreCase) || IsLikelyUrl(val);
+        return key.StartsWith("version ", StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed record RawBlock(string Id, List<string> Lines);

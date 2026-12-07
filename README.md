@@ -2,7 +2,7 @@
 
 <img src="src/UniDevUI.App/Assets/appicon.png" alt="UniDevUI Logo" width="96" height="96" />
 
-<h1>UniDevUI v2</h1>
+<h1>UniDevUI v2 (v2.0.2)</h1>
 
 <p><strong>Native Portable Windows Developer Runtimes, CLI Ecosystems &amp; App Manager</strong><br />
 Built with <strong>.NET 10</strong> + <strong>Avalonia UI 11</strong> &middot; Zero Edge / WebView2 Overhead &middot; Styled with Zed-Inspired Dark Dock UI &amp; Ioskeley Mono</p>
@@ -88,7 +88,7 @@ Install and switch portable language runtimes, bootstrap 10 CLI package managers
 
 Download the portable `UniDevUI.exe` from the [Releases](https://github.com/aozora-kenzu/UniDevUI-Portable/releases) page and place it in any writable folder (e.g., `D:\Tools\UniDevUI\`).
 
-On launch, configuration files are managed cleanly inside the portable `data/` folder alongside the executable (with automatic migration from legacy root `.conf` files):
+On first launch, `data/packages.conf`, `data/essentials.conf`, and `data/ignored_updates.conf` are automatically generated inside the portable `data/` folder alongside `UniDevUI.exe` (with automatic migration from legacy root `.conf` files):
 
 ```text
 UniDevUI/

@@ -852,6 +852,9 @@
                                         <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding CanCleanUserPath}" Command="{Binding CleanUserPathCommand}">
                                             <TextBlock Text="{Binding CleanUserPathButtonText}" />
                                         </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding CanRestorePreviousPath}" Command="{Binding RestorePreviousUserPathCommand}">
+                                            <TextBlock Text="{Binding L.PathBtnRestore}" />
+                                        </Button>
                                         <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshUserPathCommand}">
                                             <TextBlock Text="{Binding L.BtnRefresh}" />
                                         </Button>

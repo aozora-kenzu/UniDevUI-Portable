@@ -84,7 +84,11 @@ public static class WingetService
         "updater",
     ];
 
-    private static readonly ConcurrentDictionary<string, PackageDetails> DetailsCache = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record CachedPackageDetails(PackageDetails Details, DateTimeOffset CachedAt);
+
+    private const int MaxDetailsCacheEntries = 200;
+    private static readonly TimeSpan DetailsCacheTtl = TimeSpan.FromMinutes(15);
+    private static readonly ConcurrentDictionary<string, CachedPackageDetails> DetailsCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static async Task<WingetEnvStatus> CheckEnvironmentAsync(CancellationToken ct = default)
     {
@@ -176,7 +180,7 @@ public static class WingetService
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
 
-        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, ["list", "--accept-source-agreements"], timeoutCts.Token).ConfigureAwait(false);
+        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, ["list", "--accept-source-agreements", "--disable-interactivity"], timeoutCts.Token).ConfigureAwait(false);
         var rows = ParseWingetTable(stdout + "\n" + stderr);
         if (rows.Count == 0 && exitCode != 0)
         {
@@ -224,7 +228,7 @@ public static class WingetService
 
         var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(
             exe,
-            ["search", q, "--accept-source-agreements"],
+            ["search", q, "--accept-source-agreements", "--disable-interactivity"],
             timeoutCts.Token).ConfigureAwait(false);
 
         var combined = stdout + "\n" + stderr;
@@ -432,6 +436,24 @@ public static class WingetService
 
         if (headerIdx < 0 || cols is null || cols.Count < 3)
         {
+            for (var i = 1; i < lines.Count; i++)
+            {
+                var sepTrimmed = lines[i].Trim();
+                if (sepTrimmed.Length >= 10 && sepTrimmed.All(c => c == '-'))
+                {
+                    var posCols = DetectPositionalColumns(lines[i - 1]);
+                    if (posCols.Count >= 3)
+                    {
+                        headerIdx = i - 1;
+                        cols = posCols;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (headerIdx < 0 || cols is null || cols.Count < 3)
+        {
             return [];
         }
 
@@ -453,6 +475,82 @@ public static class WingetService
             }
         }
         return rows;
+    }
+
+    private static List<(string Name, int Start)> DetectPositionalColumns(string headerLine)
+    {
+        if (string.IsNullOrWhiteSpace(headerLine))
+        {
+            return [];
+        }
+
+        static List<int> FindStarts(string line, int minGapSpaces)
+        {
+            var starts = new List<int>();
+            var i = 0;
+            while (i < line.Length && line[i] == ' ')
+            {
+                i++;
+            }
+            if (i < line.Length)
+            {
+                starts.Add(i);
+            }
+
+            while (i < line.Length)
+            {
+                if (line[i] != ' ')
+                {
+                    i++;
+                    continue;
+                }
+                var spaceStart = i;
+                while (i < line.Length && line[i] == ' ')
+                {
+                    i++;
+                }
+                if (i < line.Length && (i - spaceStart) >= minGapSpaces)
+                {
+                    starts.Add(i);
+                }
+            }
+            return starts;
+        }
+
+        var starts = FindStarts(headerLine, minGapSpaces: 2);
+        if (starts.Count < 3)
+        {
+            starts = FindStarts(headerLine, minGapSpaces: 1);
+        }
+        if (starts.Count < 3)
+        {
+            return [];
+        }
+
+        var cols = new List<(string Name, int Start)>(starts.Count)
+        {
+            ("Name", starts[0]),
+            ("Id", starts[1]),
+            ("Version", starts[2]),
+        };
+
+        if (starts.Count == 4)
+        {
+            cols.Add(("Source", starts[3]));
+        }
+        else if (starts.Count == 5)
+        {
+            cols.Add(("Available", starts[3]));
+            cols.Add(("Source", starts[4]));
+        }
+        else if (starts.Count >= 6)
+        {
+            cols.Add(("Available", starts[3]));
+            cols.Add(("Match", starts[4]));
+            cols.Add(("Source", starts[5]));
+        }
+
+        return cols;
     }
 
     private static List<(string Name, int Start)> DetectColumns(string headerLine)
@@ -543,7 +641,7 @@ public static class WingetService
             throw new FileNotFoundException("winget.exe not found");
         }
 
-        var args = new List<string> { "pin", "add", "--id", wingetId.Trim(), "-e", "--blocking", "--accept-source-agreements" };
+        var args = new List<string> { "pin", "add", "--id", wingetId.Trim(), "-e", "--blocking", "--accept-source-agreements", "--disable-interactivity" };
         var src = (source ?? string.Empty).Trim().ToLowerInvariant();
         if (src is "winget" or "msstore")
         {
@@ -580,7 +678,7 @@ public static class WingetService
             throw new FileNotFoundException("winget.exe not found");
         }
 
-        var args = new List<string> { "pin", "remove", "--id", wingetId.Trim(), "-e", "--accept-source-agreements" };
+        var args = new List<string> { "pin", "remove", "--id", wingetId.Trim(), "-e", "--accept-source-agreements", "--disable-interactivity" };
         var src = (source ?? string.Empty).Trim().ToLowerInvariant();
         if (src is "winget" or "msstore")
         {
@@ -619,13 +717,21 @@ public static class WingetService
         }
 
         var cacheKey = $"{id.ToLowerInvariant()}|{src}";
-        if (DetailsCache.TryGetValue(cacheKey, out var cached))
+        if (DetailsCache.TryGetValue(cacheKey, out var entry) &&
+            (DateTimeOffset.UtcNow - entry.CachedAt) <= DetailsCacheTtl)
         {
-            if (probeInstallerSize && !string.IsNullOrEmpty(cached.InstallerUrl) && cached.InstallerSize <= 0)
+            var copy = ClonePackageDetails(entry.Details);
+            if (probeInstallerSize && !string.IsNullOrEmpty(copy.InstallerUrl) && copy.InstallerSize <= 0)
             {
-                cached.InstallerSize = await SizeProbeService.ProbeUrlSizeAsync(cached.InstallerUrl, ct).ConfigureAwait(false);
+                var probedSize = await SizeProbeService.ProbeUrlSizeAsync(copy.InstallerUrl, ct).ConfigureAwait(false);
+                if (probedSize > 0)
+                {
+                    copy.InstallerSize = probedSize;
+                    var updatedCopy = ClonePackageDetails(copy);
+                    DetailsCache[cacheKey] = new CachedPackageDetails(updatedCopy, entry.CachedAt);
+                }
             }
-            return cached;
+            return copy;
         }
 
         var exe = ToolsService.FindWingetExe();
@@ -634,23 +740,30 @@ public static class WingetService
             throw new FileNotFoundException("winget.exe not found");
         }
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
-
-        var args = new List<string> { "show", "--id", id, "-e", "--accept-source-agreements" };
+        var args = new List<string> { "show", "--id", id, "-e", "--accept-source-agreements", "--disable-interactivity" };
         if (src is "winget" or "msstore")
         {
             args.AddRange(["--source", src]);
         }
 
-        var (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, args, timeoutCts.Token).ConfigureAwait(false);
+        int exitCode;
+        string stdout;
+        string stderr;
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+            (exitCode, stdout, stderr) = await RunUtf8CaptureAsync(exe, args, timeoutCts.Token).ConfigureAwait(false);
+        }
+
         var rawText = stdout + "\n" + stderr;
         if (exitCode != 0 && !rawText.Contains("Found ", StringComparison.Ordinal) && !string.IsNullOrEmpty(src))
         {
+            using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            fallbackCts.CancelAfter(TimeSpan.FromSeconds(12));
             var (exit2, out2, err2) = await RunUtf8CaptureAsync(
                 exe,
-                ["show", "--id", id, "-e", "--accept-source-agreements"],
-                timeoutCts.Token).ConfigureAwait(false);
+                ["show", "--id", id, "-e", "--accept-source-agreements", "--disable-interactivity"],
+                fallbackCts.Token).ConfigureAwait(false);
             if (exit2 == 0)
             {
                 rawText = out2 + "\n" + err2;
@@ -673,9 +786,60 @@ public static class WingetService
             det.IconUrl = IconDatabaseService.Default.Lookup("winget", det.Id, det.Name).Icon;
         }
 
-        DetailsCache[cacheKey] = det;
+        PruneDetailsCacheIfNeeded();
+        DetailsCache[cacheKey] = new CachedPackageDetails(ClonePackageDetails(det), DateTimeOffset.UtcNow);
         return det;
     }
+
+    private static void PruneDetailsCacheIfNeeded()
+    {
+        if (DetailsCache.Count < MaxDetailsCacheEntries)
+        {
+            return;
+        }
+        var now = DateTimeOffset.UtcNow;
+        foreach (var kv in DetailsCache)
+        {
+            if ((now - kv.Value.CachedAt) > DetailsCacheTtl)
+            {
+                DetailsCache.TryRemove(kv.Key, out _);
+            }
+        }
+        if (DetailsCache.Count >= MaxDetailsCacheEntries)
+        {
+            foreach (var oldKey in DetailsCache.OrderBy(k => k.Value.CachedAt).Take(DetailsCache.Count - MaxDetailsCacheEntries + 1).Select(k => k.Key).ToList())
+            {
+                DetailsCache.TryRemove(oldKey, out _);
+            }
+        }
+    }
+
+    private static PackageDetails ClonePackageDetails(PackageDetails src) => new()
+    {
+        Manager = src.Manager,
+        Id = src.Id,
+        Name = src.Name,
+        Version = src.Version,
+        Source = src.Source,
+        Publisher = src.Publisher,
+        PublisherUrl = src.PublisherUrl,
+        Author = src.Author,
+        Moniker = src.Moniker,
+        Description = src.Description,
+        Homepage = src.Homepage,
+        License = src.License,
+        LicenseUrl = src.LicenseUrl,
+        ReleaseDate = src.ReleaseDate,
+        ReleaseNotesUrl = src.ReleaseNotesUrl,
+        InstallerType = src.InstallerType,
+        InstallerUrl = src.InstallerUrl,
+        InstallerSize = src.InstallerSize,
+        InstallerSha256 = src.InstallerSha256,
+        DownloadCount = src.DownloadCount,
+        Tags = [.. src.Tags],
+        IconUrl = src.IconUrl,
+        Loaded = src.Loaded,
+    };
 
     public static PackageDetails ParseWingetShowOutput(string? raw, string fallbackId, string fallbackSource)
     {
@@ -713,10 +877,20 @@ public static class WingetService
                 continue;
             }
 
-            if (trimmed.StartsWith("Found ", StringComparison.Ordinal))
+            if (trimmed.StartsWith("Found ", StringComparison.Ordinal) ||
+                (!string.IsNullOrWhiteSpace(fallbackId) &&
+                 trimmed.EndsWith($"[{fallbackId}]", StringComparison.OrdinalIgnoreCase) &&
+                 !trimmed.StartsWith("No ", StringComparison.OrdinalIgnoreCase)))
             {
                 det.Loaded = true;
-                var rest = trimmed["Found ".Length..];
+                var rest = trimmed.StartsWith("Found ", StringComparison.Ordinal)
+                    ? trimmed["Found ".Length..]
+                    : trimmed;
+                var sp = rest.IndexOf(' ');
+                if (!trimmed.StartsWith("Found ", StringComparison.Ordinal) && sp > 0)
+                {
+                    rest = rest[(sp + 1)..];
+                }
                 var lb = rest.LastIndexOf('[');
                 if (lb >= 0 && rest.EndsWith(']'))
                 {
@@ -771,21 +945,21 @@ public static class WingetService
             {
                 continue;
             }
-            det.Loaded = true;
 
             switch (key.ToLowerInvariant())
             {
-                case "version": det.Version = val; break;
-                case "publisher": det.Publisher = val; break;
-                case "publisher url": det.PublisherUrl = val; break;
-                case "author": det.Author = val; break;
-                case "moniker": det.Moniker = val; break;
-                case "homepage": det.Homepage = val; break;
-                case "license": det.License = val; break;
-                case "license url": det.LicenseUrl = val; break;
-                case "release notes url": det.ReleaseNotesUrl = val; break;
-                case "release date": det.ReleaseDate = val; break;
+                case "version": det.Loaded = true; det.Version = val; break;
+                case "publisher": det.Loaded = true; det.Publisher = val; break;
+                case "publisher url": det.Loaded = true; det.PublisherUrl = val; break;
+                case "author": det.Loaded = true; det.Author = val; break;
+                case "moniker": det.Loaded = true; det.Moniker = val; break;
+                case "homepage": det.Loaded = true; det.Homepage = val; break;
+                case "license": det.Loaded = true; det.License = val; break;
+                case "license url": det.Loaded = true; det.LicenseUrl = val; break;
+                case "release notes url": det.Loaded = true; det.ReleaseNotesUrl = val; break;
+                case "release date": det.Loaded = true; det.ReleaseDate = val; break;
                 case "description":
+                    det.Loaded = true;
                     section = "description";
                     if (!string.IsNullOrEmpty(val))
                     {
@@ -793,18 +967,23 @@ public static class WingetService
                     }
                     break;
                 case "tags":
+                    det.Loaded = true;
                     section = "tags";
                     break;
                 case "release notes":
+                    det.Loaded = true;
                     section = "release_notes";
                     break;
                 case "installer":
+                    det.Loaded = true;
                     section = "installer";
                     break;
                 case "documentation":
+                    det.Loaded = true;
                     section = "documentation";
                     break;
                 case "agreements":
+                    det.Loaded = true;
                     section = "agreements";
                     break;
             }

@@ -21,7 +21,7 @@ public static class EssentialsConfigService
             }
             else
             {
-                File.WriteAllText(confPath, DefaultEssentialsConf(), new UTF8Encoding(false));
+                AtomicFileService.WriteAllTextAtomic(confPath, DefaultEssentialsConf());
             }
         }
         return confPath;

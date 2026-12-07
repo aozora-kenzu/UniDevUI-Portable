@@ -14,6 +14,11 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
         var waitForRestart = args.Any(a => string.Equals(a, "--elevated-wait", StringComparison.OrdinalIgnoreCase));
         var createdNew = false;
         try

@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Win32;
 using UniDevUI.Core.Models;
 
@@ -8,6 +10,10 @@ public static class PathManagerService
 {
     public const string UserEnvSubkey = @"Environment";
     public const string SystemEnvSubkey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    public const int WarnPathLength = 2047;
+    public const int MaxPathLength = 32767;
+
+    private static readonly object PathWriteLock = new();
 
     private const nint HwndBroadcast = 0xffff;
     private const uint WmSettingChange = 0x001a;
@@ -26,18 +32,19 @@ public static class PathManagerService
 
     public static (List<string> Entries, RegistryValueKind ValueKind) GetUserPathEntries()
     {
+        var (raw, kind) = ReadRawUserPath();
+        return (SplitPathList(raw), kind);
+    }
+
+    private static (string Raw, RegistryValueKind ValueKind) ReadRawUserPath()
+    {
         using var key = Registry.CurrentUser.OpenSubKey(UserEnvSubkey, writable: false);
         if (key is null)
         {
-            return ([], RegistryValueKind.ExpandString);
+            return (string.Empty, RegistryValueKind.ExpandString);
         }
 
-        var raw = key.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-        if (raw is null)
-        {
-            return ([], RegistryValueKind.ExpandString);
-        }
-
+        var raw = key.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string ?? string.Empty;
         var kind = RegistryValueKind.ExpandString;
         try
         {
@@ -48,7 +55,7 @@ public static class PathManagerService
             // Default to ExpandString if value kind query fails.
         }
 
-        return (SplitPathList(raw), kind);
+        return (raw, kind);
     }
 
     public static List<string> SetAppPath(string baseDir, string appId, string newBinDir)
@@ -59,22 +66,22 @@ public static class PathManagerService
             throw new ArgumentException("Target PATH directory is empty.", nameof(newBinDir));
         }
 
-        var (entries, origKind) = GetUserPathEntries();
-        var updated = ComputeUpdatedAppPath(entries, baseDir, appId, cleanNew);
-        WriteUserPath(updated, origKind);
+        var (raw, origKind) = ReadRawUserPath();
+        var updated = ComputeUpdatedAppPath(SplitPathList(raw), baseDir, appId, cleanNew);
+        WriteUserPath(updated, origKind, raw);
         BroadcastEnvironmentChange();
         return updated;
     }
 
     public static bool RemoveAppPath(string baseDir, string appId)
     {
-        var (entries, origKind) = GetUserPathEntries();
-        var (updated, removed) = ComputeRemovedAppPath(entries, baseDir, appId);
+        var (raw, origKind) = ReadRawUserPath();
+        var (updated, removed) = ComputeRemovedAppPath(SplitPathList(raw), baseDir, appId);
         if (!removed)
         {
             return false;
         }
-        WriteUserPath(updated, origKind);
+        WriteUserPath(updated, origKind, raw);
         BroadcastEnvironmentChange();
         return true;
     }
@@ -87,14 +94,15 @@ public static class PathManagerService
             throw new ArgumentException("Directory is empty.", nameof(dir));
         }
 
-        var (entries, origKind) = GetUserPathEntries();
+        var (raw, origKind) = ReadRawUserPath();
+        var entries = SplitPathList(raw);
         if (ContainsDir(entries, clean))
         {
             return false;
         }
 
         entries.Add(clean);
-        WriteUserPath(entries, origKind);
+        WriteUserPath(entries, origKind, raw);
         BroadcastEnvironmentChange();
         return true;
     }
@@ -131,39 +139,42 @@ public static class PathManagerService
 
     public static List<string> MoveUserPathEntry(int index, int delta)
     {
-        var (entries, origKind) = GetUserPathEntries();
+        var (raw, origKind) = ReadRawUserPath();
+        var entries = SplitPathList(raw);
         var (updated, moved) = SwapPathEntries(entries, index, delta);
         if (!moved)
         {
             return entries;
         }
-        WriteUserPath(updated, origKind);
+        WriteUserPath(updated, origKind, raw);
         BroadcastEnvironmentChange();
         return updated;
     }
 
     public static List<string> RemoveUserPathEntry(int index, string expectedPath)
     {
-        var (entries, origKind) = GetUserPathEntries();
+        var (raw, origKind) = ReadRawUserPath();
+        var entries = SplitPathList(raw);
         var (updated, removed) = RemovePathEntryFromList(entries, index, expectedPath);
         if (!removed)
         {
             throw new InvalidOperationException($"User PATH entry not found: {expectedPath}");
         }
-        WriteUserPath(updated, origKind);
+        WriteUserPath(updated, origKind, raw);
         BroadcastEnvironmentChange();
         return updated;
     }
 
     public static (List<string> Removed, List<string> Kept) CleanUserPathEntries()
     {
-        var (entries, origKind) = GetUserPathEntries();
-        var (kept, removed) = FilterCleanPathEntries(entries, raw => DirectoryExists(ExpandPathEntry(raw)), ExpandPathEntry);
+        var (raw, origKind) = ReadRawUserPath();
+        var entries = SplitPathList(raw);
+        var (kept, removed) = FilterCleanPathEntries(entries, existsFn: null, ExpandPathEntry);
         if (removed.Count == 0)
         {
             return ([], entries);
         }
-        WriteUserPath(kept, origKind);
+        WriteUserPath(kept, origKind, raw);
         BroadcastEnvironmentChange();
         return (removed, kept);
     }
@@ -459,7 +470,7 @@ public static class PathManagerService
                 norm = NormalizePath(entry);
             }
 
-            if (string.IsNullOrEmpty(norm) || !seen.Add(norm) || (existsFn is not null && !existsFn(entry)))
+            if (IsMalformedPathEntry(entry) || string.IsNullOrEmpty(norm) || !seen.Add(norm) || (existsFn is not null && !existsFn(entry)))
             {
                 removed.Add(entry);
                 continue;
@@ -468,6 +479,23 @@ public static class PathManagerService
         }
 
         return (kept, removed);
+    }
+
+    public static bool IsMalformedPathEntry(string? raw)
+    {
+        var trimmed = (raw ?? string.Empty).Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return true;
+        }
+        foreach (var ch in trimmed)
+        {
+            if (ch < 0x20 || ch is '<' or '>' or '|' or '*' or '?')
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static bool ContainsDir(IEnumerable<string> entries, string dir)
@@ -623,17 +651,100 @@ public static class PathManagerService
         };
     }
 
-    private static void WriteUserPath(IReadOnlyList<string> entries, RegistryValueKind origKind)
+    public static string DefaultPathBackupFile()
     {
-        using var key = Registry.CurrentUser.CreateSubKey(UserEnvSubkey, writable: true)
-            ?? throw new InvalidOperationException(@"Failed opening HKCU\Environment for writing.");
+        var dir = Path.GetDirectoryName(SettingsService.SettingsPath())
+                  ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "UniDevUI");
+        return Path.Combine(dir, "path_backup.json");
+    }
 
-        var joined = string.Join(";", entries);
-        var targetKind = origKind == RegistryValueKind.String && !joined.Contains('%', StringComparison.Ordinal)
-            ? RegistryValueKind.String
+    public static bool HasPreviousPathBackup(string? backupFile = null) =>
+        File.Exists(string.IsNullOrWhiteSpace(backupFile) ? DefaultPathBackupFile() : backupFile);
+
+    public static bool ValidatePathLength(string joined)
+    {
+        if (joined.Length > MaxPathLength)
+        {
+            throw new InvalidOperationException(
+                $"HKCU User PATH length ({joined.Length} chars) exceeds Windows registry limit ({MaxPathLength}).");
+        }
+        return joined.Length > WarnPathLength;
+    }
+
+    public static void SavePathBackup(string rawPath, RegistryValueKind kind, string? backupFile = null)
+    {
+        var path = string.IsNullOrWhiteSpace(backupFile) ? DefaultPathBackupFile() : backupFile;
+        var payload = JsonSerializer.Serialize(new PathBackupRecord(rawPath, kind.ToString(), DateTimeOffset.UtcNow));
+        AtomicFileService.WriteAllTextAtomic(path, payload);
+    }
+
+    public static PathBackupRecord? LoadPathBackup(string? backupFile = null)
+    {
+        var path = string.IsNullOrWhiteSpace(backupFile) ? DefaultPathBackupFile() : backupFile;
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+        var raw = File.ReadAllText(path);
+        return JsonSerializer.Deserialize<PathBackupRecord>(raw);
+    }
+
+    public static int RestorePreviousUserPath(string? backupFile = null)
+    {
+        var backup = LoadPathBackup(backupFile)
+            ?? throw new InvalidOperationException("No previous User PATH backup is available.");
+
+        var kind = Enum.TryParse<RegistryValueKind>(backup.ValueKind, ignoreCase: true, out var parsed)
+            ? parsed
             : RegistryValueKind.ExpandString;
 
-        key.SetValue("Path", joined, targetKind);
+        var entries = SplitPathList(backup.RawPath);
+        WriteUserPath(entries, kind, expectedRawBeforeWrite: null, backupFile: backupFile);
+        BroadcastEnvironmentChange();
+        return entries.Count;
+    }
+
+    public sealed record PathBackupRecord(string RawPath, string ValueKind, DateTimeOffset SavedAtUtc);
+
+    private static void WriteUserPath(
+        IReadOnlyList<string> entries,
+        RegistryValueKind origKind,
+        string? expectedRawBeforeWrite = null,
+        string? backupFile = null)
+    {
+        var joined = string.Join(";", entries);
+        ValidatePathLength(joined);
+
+        lock (PathWriteLock)
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(UserEnvSubkey, writable: true)
+                ?? throw new InvalidOperationException(@"Failed opening HKCU\Environment for writing.");
+
+            var currentRaw = key.GetValue("Path", string.Empty, RegistryValueOptions.DoNotExpandEnvironmentNames) as string ?? string.Empty;
+            if (expectedRawBeforeWrite is not null &&
+                !string.Equals(currentRaw, expectedRawBeforeWrite, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("User PATH was modified by another process. Please refresh and retry.");
+            }
+
+            RegistryValueKind currentKind = origKind;
+            try
+            {
+                currentKind = key.GetValueKind("Path");
+            }
+            catch
+            {
+                // Keep caller kind if Path value does not yet exist.
+            }
+
+            SavePathBackup(currentRaw, currentKind, backupFile);
+
+            var targetKind = origKind == RegistryValueKind.String && !joined.Contains('%', StringComparison.Ordinal)
+                ? RegistryValueKind.String
+                : RegistryValueKind.ExpandString;
+
+            key.SetValue("Path", joined, targetKind);
+        }
     }
 
     private static string ReadExpandedPath(RegistryKey root, string subkey)

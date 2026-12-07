@@ -142,7 +142,15 @@ public static partial class LtsUpdaterService
                 continue;
             }
 
-            var rawVer = item.GetProperty("version").GetString() ?? string.Empty;
+            if (!item.TryGetProperty("version", out var verProp))
+            {
+                continue;
+            }
+            var rawVer = verProp.GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawVer))
+            {
+                continue;
+            }
             var ver = rawVer.TrimStart('v', 'V');
             var major = ver.Split('.')[0];
             if (!seenMajor.Add(major))
@@ -191,7 +199,8 @@ public static partial class LtsUpdaterService
             foreach (var buildProp in branchProp.Value.EnumerateObject())
             {
                 if (!buildProp.Name.StartsWith("nts-", StringComparison.OrdinalIgnoreCase) ||
-                    !buildProp.Name.Contains("x64", StringComparison.OrdinalIgnoreCase))
+                    !buildProp.Name.Contains("x64", StringComparison.OrdinalIgnoreCase) ||
+                    buildProp.Name.Contains("debug", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -535,7 +544,17 @@ public static partial class LtsUpdaterService
         using var resp = await SharedClient.GetAsync(url, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"HTTP {(int)resp.StatusCode} dari {url}");
+            var code = (int)resp.StatusCode;
+            if (code is 403 or 429)
+            {
+                var retryAfter = resp.Headers.TryGetValues("Retry-After", out var raVals) ? raVals.FirstOrDefault() : null;
+                var rateReset = resp.Headers.TryGetValues("X-RateLimit-Reset", out var rlVals) ? rlVals.FirstOrDefault() : null;
+                var hint = !string.IsNullOrWhiteSpace(retryAfter)
+                    ? $"retry after {retryAfter}s"
+                    : (!string.IsNullOrWhiteSpace(rateReset) ? $"rate limit reset={rateReset}" : "rate limit exceeded");
+                throw new HttpRequestException($"HTTP {code} ({hint}) dari {url}");
+            }
+            throw new HttpRequestException($"HTTP {code} dari {url}");
         }
         return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
     }

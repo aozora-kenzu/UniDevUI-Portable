@@ -41,7 +41,7 @@ public sealed partial class TerminalLogRow : ObservableObject
 
 public sealed partial class MainWindowViewModel : ObservableObject
 {
-    public const string AppVersion = "2.0.1";
+    public const string AppVersion = "2.0.2";
 
     private readonly string _appDir;
     private readonly string _sizeCachePath;
@@ -74,10 +74,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private List<RegistryAppEntry> _regApps = [];
     private List<ManagerEnv> _pkgMgrEnvs = [];
     private List<PackageEntry> _pkgMgrRows = [];
-    private readonly ConcurrentDictionary<string, string> _fallbackRepoVers = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _queueLock = new();
     private readonly Queue<PendingQueueWork> _pendingQueue = new();
+    private readonly HashSet<string> _activeQueueKeys = new(StringComparer.OrdinalIgnoreCase);
     private bool _queueWorkerRunning;
+    private int _checkingAppUpdateFlag;
+    private int _downloadingAppUpdateFlag;
 
     private sealed record PendingQueueWork(
         string Key,
@@ -373,6 +375,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public string DisplayVersion => $"v{AppVersion}";
     public bool IsNotBusy => !IsBusy;
     public bool CanCleanUserPath => !IsBusy && UserPathIssueCount > 0;
+    public bool CanRestorePreviousPath => !IsBusy && PathManagerService.HasPreviousPathBackup();
     public string CleanUserPathButtonText => L.IsIndonesian
         ? $"Bersihkan Masalah ({UserPathIssueCount})"
         : $"Clean Issues ({UserPathIssueCount})";
@@ -638,7 +641,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
         _iconCachePath = IconDatabaseService.DefaultCachePath();
         if (File.Exists(_iconCachePath))
         {
-            try { IconDatabaseService.Default.LoadFromFile(_iconCachePath); } catch { }
+            try
+            {
+                IconDatabaseService.Default.LoadFromFile(_iconCachePath);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("WARN", $"Failed loading cached icons: {ex.Message}", $"Gagal memuat cache ikon: {ex.Message}");
+            }
         }
 
         IsAdmin = ToolsService.IsProcessElevated();
@@ -648,11 +658,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
             : $"UniDevUI {DisplayVersion} ready";
 
         LoadConfigurations(initialLoad: true);
-        _ = RefreshRuntimeDashboardAsync(probeSizes: true);
-        _ = RefreshWindowsAppsCatalogAsync(syncIcons: true);
+        FireAndForget(() => RefreshRuntimeDashboardAsync(probeSizes: true), "Startup runtime refresh");
+        FireAndForget(() => RefreshWindowsAppsCatalogAsync(syncIcons: true), "Startup catalog scan");
         if (AutoCheckUpdates)
         {
-            _ = CheckAppUpdateInternalAsync(silent: true);
+            FireAndForget(() => CheckAppUpdateInternalAsync(silent: true), "Startup update check");
         }
         RestartBackgroundUpdateScheduler();
     }
@@ -892,6 +902,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(IsNotBusy));
         OnPropertyChanged(nameof(CanCleanUserPath));
+        OnPropertyChanged(nameof(CanRestorePreviousPath));
         OnPropertyChanged(nameof(CanUpdateAll));
         OnPropertyChanged(nameof(CanRunPrimaryUpdate));
         foreach (var item in _allPackageItems) item.UpdateBusyState(value);
@@ -989,18 +1000,28 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task LoadDetailsIconAsync(string manager, string id, string name, string url, int seq)
     {
-        var bmp = await AppIconCacheService.Default
-            .GetPackageIconAsync(manager, id, name, url)
-            .ConfigureAwait(false);
-        if (bmp is not null && Volatile.Read(ref _detailsIconSeq) == seq)
+        try
         {
-            Dispatcher.UIThread.Post(() =>
+            var bmp = await AppIconCacheService.Default
+                .GetPackageIconAsync(manager, id, name, url)
+                .ConfigureAwait(false);
+            if (bmp is not null && Volatile.Read(ref _detailsIconSeq) == seq)
             {
-                if (Volatile.Read(ref _detailsIconSeq) == seq)
+                Dispatcher.UIThread.Post(() =>
                 {
-                    DetailsIconBitmap = bmp;
-                }
-            });
+                    if (Volatile.Read(ref _detailsIconSeq) == seq)
+                    {
+                        DetailsIconBitmap = bmp;
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            AppendLog("WARN", $"Icon load failed ({id}): {ex.Message}", $"Gagal memuat ikon ({id}): {ex.Message}");
         }
     }
 
@@ -1243,14 +1264,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private void OpenIgnoredConfig()
     {
         var path = IgnoredConfigService.EnsureConfig(_appDir);
-        OpenShellTarget(path);
+        OpenExistingPath(path);
     }
 
     [RelayCommand]
-    private void OpenPackagesConfig() => OpenShellTarget(PackagesConfigService.EnsureConfig(_appDir));
+    private void OpenPackagesConfig() => OpenExistingPath(PackagesConfigService.EnsureConfig(_appDir));
 
     [RelayCommand]
-    private void OpenEssentialsConfig() => OpenShellTarget(EssentialsConfigService.EnsureConfig(_appDir));
+    private void OpenEssentialsConfig() => OpenExistingPath(EssentialsConfigService.EnsureConfig(_appDir));
 
     [RelayCommand]
     private void ClearBatchSelection()
@@ -1682,7 +1703,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         if (!string.IsNullOrWhiteSpace(url))
         {
-            OpenShellTarget(url.Trim());
+            OpenValidatedUrl(url.Trim());
         }
     }
 
@@ -1728,7 +1749,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task CheckAppUpdateInternalAsync(bool silent)
     {
-        if (IsCheckingAppUpdate || IsDownloadingAppUpdate)
+        if (Volatile.Read(ref _downloadingAppUpdateFlag) != 0 ||
+            Interlocked.CompareExchange(ref _checkingAppUpdateFlag, 1, 0) != 0)
         {
             return;
         }
@@ -1787,6 +1809,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         finally
         {
+            Interlocked.Exchange(ref _checkingAppUpdateFlag, 0);
             await Dispatcher.UIThread.InvokeAsync(() => IsCheckingAppUpdate = false);
         }
     }
@@ -1794,29 +1817,31 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private async Task DownloadAndRestartUpdateAsync()
     {
-        if (_latestAppUpdateInfo is null || !_latestAppUpdateInfo.UpdateAvailable || IsDownloadingAppUpdate)
+        if (_latestAppUpdateInfo is null ||
+            !_latestAppUpdateInfo.UpdateAvailable ||
+            Interlocked.CompareExchange(ref _downloadingAppUpdateFlag, 1, 0) != 0)
         {
             return;
         }
-
-        var exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
-        if (string.IsNullOrEmpty(exePath))
-        {
-            AppendLog("ERROR", "Cannot determine current executable path.", "Tidak dapat menentukan lokasi executable saat ini.");
-            return;
-        }
-
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            IsDownloadingAppUpdate = true;
-            AppUpdateStatusText = L.IsIndonesian
-                ? $"Mengunduh UniDevUI v{_latestAppUpdateInfo.LatestVersion}..."
-                : $"Downloading UniDevUI v{_latestAppUpdateInfo.LatestVersion}...";
-        });
 
         try
         {
-            using var cts = new CancellationTokenSource();
+            var exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
+            if (string.IsNullOrEmpty(exePath))
+            {
+                AppendLog("ERROR", "Cannot determine current executable path.", "Tidak dapat menentukan lokasi executable saat ini.");
+                return;
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                IsDownloadingAppUpdate = true;
+                AppUpdateStatusText = L.IsIndonesian
+                    ? $"Mengunduh UniDevUI v{_latestAppUpdateInfo.LatestVersion}..."
+                    : $"Downloading UniDevUI v{_latestAppUpdateInfo.LatestVersion}...";
+            });
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             await AppUpdaterService.DownloadAndSchedulePortableRestartAsync(
                 _latestAppUpdateInfo,
                 exePath,
@@ -1830,12 +1855,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                IsDownloadingAppUpdate = false;
                 AppUpdateStatusText = L.IsIndonesian
                     ? $"Gagal mengunduh update: {ex.Message}"
                     : $"Update download failed: {ex.Message}";
             });
             AppendLog("ERROR", $"Portable update failed: {ex.Message}", $"Pembaruan portable gagal: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _downloadingAppUpdateFlag, 0);
+            await Dispatcher.UIThread.InvokeAsync(() => IsDownloadingAppUpdate = false);
         }
     }
 
@@ -1848,7 +1877,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var url = SelectedPackageDetails?.Homepage;
         if (!string.IsNullOrWhiteSpace(url))
         {
-            OpenShellTarget(url);
+            OpenValidatedUrl(url);
         }
     }
 
@@ -1993,10 +2022,22 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void CancelActiveTask()
     {
-        if (_activeTaskCts is not null && !_activeTaskCts.IsCancellationRequested)
+        var cts = Volatile.Read(ref _activeTaskCts);
+        if (cts is null)
         {
-            AppendLog("WARN", "Cancelling active background task...", "Membatalkan tugas yang sedang berjalan...");
-            _activeTaskCts.Cancel();
+            return;
+        }
+        try
+        {
+            if (!cts.IsCancellationRequested)
+            {
+                AppendLog("WARN", "Cancelling active background task...", "Membatalkan tugas yang sedang berjalan...");
+                cts.Cancel();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Task finished concurrently.
         }
     }
 
@@ -2053,25 +2094,46 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private async Task RefreshUserPathAsync()
     {
         await RefreshRuntimeDashboardAsync(probeSizes: false);
+        OnPropertyChanged(nameof(CanRestorePreviousPath));
         AppendLog("OK",
             $"User PATH reloaded ({CountUserPaths} entries).",
             $"User PATH dimuat ulang ({CountUserPaths} entri).");
     }
 
     [RelayCommand]
+    private async Task RestorePreviousUserPathAsync()
+    {
+        if (IsBusy) return;
+        try
+        {
+            var count = await Task.Run(() => PathManagerService.RestorePreviousUserPath());
+            AppendLog("OK",
+                $"Restored previous User PATH ({count} entries).",
+                $"User PATH sebelumnya berhasil dipulihkan ({count} entri).");
+            ToolsService.InvalidateStatusCache();
+            await RefreshRuntimeDashboardAsync(probeSizes: false);
+            OnPropertyChanged(nameof(CanRestorePreviousPath));
+        }
+        catch (Exception ex)
+        {
+            AppendLog("ERROR", $"Failed restoring User PATH: {ex.Message}", $"Gagal memulihkan User PATH: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
     private void OpenActiveConfigFile()
     {
         var path = IsRuntimesTab
-            ? PackagesConfigService.ConfigPath(_appDir)
-            : EssentialsConfigService.ConfigPath(_appDir);
-        OpenShellTarget(path);
+            ? PackagesConfigService.EnsureConfig(_appDir)
+            : EssentialsConfigService.EnsureConfig(_appDir);
+        OpenExistingPath(path);
     }
 
     [RelayCommand]
     private void OpenOutputFolder()
     {
         Directory.CreateDirectory(OutputDirPath);
-        OpenShellTarget(OutputDirPath);
+        OpenExistingPath(OutputDirPath);
     }
 
     [RelayCommand]
@@ -2109,7 +2171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var vmEss = _allEssentialItems.FirstOrDefault(e => string.Equals(e.Id, target.Id, StringComparison.OrdinalIgnoreCase));
-        var opLabel = char.ToUpperInvariant(mode[0]) + mode[1..];
+        var opLabel = CapitalizeMode(mode);
         EnqueueOperation(
             $"winget:{target.WingetId}:{mode}",
             target.Name,
@@ -2159,7 +2221,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         ?? _allEssentialItems.FirstOrDefault(x =>
                             string.Equals(x.WingetId, trimmedId, StringComparison.OrdinalIgnoreCase))?.IconBitmap;
 
-        var opLabel = $"{char.ToUpperInvariant(mode[0]) + mode[1..]} ({mgr})";
+        var opLabel = $"{CapitalizeMode(mode)} ({mgr})";
 
         if (mgr == PackageManagerHubService.ManagerWinget)
         {
@@ -2722,7 +2784,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        var opLabel = char.ToUpperInvariant(mode[0]) + mode[1..];
+        var opLabel = CapitalizeMode(mode);
         EnqueueOperation(
             $"tool:{toolId}:{mode}",
             toolName,
@@ -2799,7 +2861,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
         AppendLog("CMD", $"explorer.exe {target}", $"explorer.exe {target}");
-        OpenShellTarget(target);
+        OpenExistingPath(target);
         return Task.CompletedTask;
     }
 
@@ -2893,7 +2955,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             await RebuildCatalogViewsAsync().ConfigureAwait(false);
                         }
                     }
-                    catch { }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        AppendLog("WARN", $"Icon sync failed: {ex.Message}", $"Sinkronisasi ikon gagal: {ex.Message}");
+                    }
                 });
             }
 
@@ -2937,9 +3005,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             await RebuildCatalogViewsAsync().ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // Non-fatal catalog scan failure.
+        }
+        catch (Exception ex)
+        {
+            AppendLog("WARN", $"Catalog scan error: {ex.Message}", $"Pemindaian katalog gagal: {ex.Message}");
         }
         finally
         {
@@ -2973,7 +3044,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var essVms = new List<EssentialAppItemViewModel>(essentialsSnap.Count);
         foreach (var item in essentialsSnap)
         {
-            var wKey = item.WingetId.Trim();
+            var wKey = (item.WingetId ?? string.Empty).Trim();
             ignoredMap.TryGetValue(wKey, out var ignEntry);
             var match = WingetService.MatchInstalledEssential(item, byId, regApps, wingetRows);
 
@@ -2982,16 +3053,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
             var availVer = match.AvailableVer;
             var hasUpdate = !string.IsNullOrWhiteSpace(availVer);
             var matchedBy = installed ? WingetService.DescribeDetectionSource(match.MatchedVia) : string.Empty;
-
-            if (installed && !match.ExactWinget && string.IsNullOrEmpty(availVer) &&
-                _fallbackRepoVers.TryGetValue(wKey, out var repoVer) && !string.IsNullOrEmpty(repoVer))
-            {
-                availVer = repoVer;
-                if (!string.IsNullOrEmpty(installedVer) && PathManagerService.CompareSemver(installedVer, repoVer) < 0)
-                {
-                    hasUpdate = true;
-                }
-            }
 
             var pauseUntil = IgnoredConfigService.IsPausedActive(ignEntry, now) ? ignEntry!.PauseUntil : string.Empty;
             var (fullIgnored, verSkipped) = IgnoredConfigService.EvaluatePolicy(ignEntry, ignEntry is not null, availVer, now);
@@ -3316,66 +3377,76 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var packagesSnapshot = _allPackages.ToList();
         var baseDir = OutputDirPath;
 
-        var pkgItems = await Task.Run(() => BuildRuntimePackageItemsAsync(packagesSnapshot, baseDir)).ConfigureAwait(false);
-        var toolStatuses = await ToolsService.ListToolStatusesAsync(baseDir).ConfigureAwait(false);
-        var pathEntries = await Task.Run(() => PathManagerService.InspectUserPathEntries(baseDir)).ConfigureAwait(false);
-
-        foreach (var t in toolStatuses)
+        try
         {
-            if (t.Id == "vsbuildtools" && _urlSizes.TryGetValue(ToolsService.VsBootstrapUrl, out var vsSz))
+            var pkgItems = await Task.Run(() => BuildRuntimePackageItemsAsync(packagesSnapshot, baseDir)).ConfigureAwait(false);
+            var toolStatuses = await ToolsService.ListToolStatusesAsync(baseDir).ConfigureAwait(false);
+            var pathEntries = await Task.Run(() => PathManagerService.InspectUserPathEntries(baseDir)).ConfigureAwait(false);
+
+            foreach (var t in toolStatuses)
             {
-                t.DownloadSize = vsSz;
-            }
-        }
-
-        if (seq != Volatile.Read(ref _refreshVersion)) return;
-
-        await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            if (seq != Volatile.Read(ref _refreshVersion)) return;
-
-            foreach (var old in _allPackageItems)
-            {
-                if (old.SelectedVersion is not null)
+                if (t.Id == "vsbuildtools" && _urlSizes.TryGetValue(ToolsService.VsBootstrapUrl, out var vsSz))
                 {
-                    _selectedVersionByApp[old.Id] = old.SelectedVersion.Version;
+                    t.DownloadSize = vsSz;
                 }
             }
 
-            _allPackageItems = pkgItems;
-            _allToolItems = toolStatuses
-                .Select(st => new ToolItemViewModel(st, IsBusy, L, RunToolActionAsync, AddCustomDirToPathAsync))
-                .ToList();
-            _allUserPathItems = pathEntries
-                .Select(e => new UserPathEntryViewModel(
-                    e,
-                    pathEntries.Count,
-                    !string.IsNullOrWhiteSpace(SearchQuery),
-                    IsBusy,
-                    L,
-                    MoveUserPathEntryAsync,
-                    OpenUserPathDirAsync,
-                    RemoveUserPathEntryAsync))
-                .ToList();
+            if (seq != Volatile.Read(ref _refreshVersion)) return;
 
-            CountActiveRuntimes = _allPackageItems.Count(p => p.IsActiveInPath);
-            CountCliTools = _allToolItems.Count(t => t.Category is "cli" or "sdk");
-            CountInstalledTools = _allToolItems.Count(t => t.Category is "cli" or "sdk" && t.Installed);
-            CountPkgMgrs = _allToolItems.Count(t => t.Category == "pkgmgr");
-            CountInstalledPkgMgrs = _allToolItems.Count(t => t.Category == "pkgmgr" && t.Installed);
-            CountUserPaths = pathEntries.Count;
-            UserPathIssueCount = pathEntries.Count(e => !e.Exists || e.Duplicate);
-            OnPropertyChanged(nameof(UserPathCountText));
-            OnPropertyChanged(nameof(ActiveRuntimesRatioText));
-            OnPropertyChanged(nameof(InstalledPkgMgrRatioText));
-            OnPropertyChanged(nameof(PathHealthSummary));
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (seq != Volatile.Read(ref _refreshVersion)) return;
 
-            ApplyFilter();
-        });
+                foreach (var old in _allPackageItems)
+                {
+                    if (old.SelectedVersion is not null)
+                    {
+                        _selectedVersionByApp[old.Id] = old.SelectedVersion.Version;
+                    }
+                }
 
-        if (probeSizes)
+                _allPackageItems = pkgItems;
+                _allToolItems = toolStatuses
+                    .Select(st => new ToolItemViewModel(st, IsBusy, L, RunToolActionAsync, AddCustomDirToPathAsync))
+                    .ToList();
+                _allUserPathItems = pathEntries
+                    .Select(e => new UserPathEntryViewModel(
+                        e,
+                        pathEntries.Count,
+                        !string.IsNullOrWhiteSpace(SearchQuery),
+                        IsBusy,
+                        L,
+                        MoveUserPathEntryAsync,
+                        OpenUserPathDirAsync,
+                        RemoveUserPathEntryAsync))
+                    .ToList();
+
+                CountActiveRuntimes = _allPackageItems.Count(p => p.IsActiveInPath);
+                CountCliTools = _allToolItems.Count(t => t.Category is "cli" or "sdk");
+                CountInstalledTools = _allToolItems.Count(t => t.Category is "cli" or "sdk" && t.Installed);
+                CountPkgMgrs = _allToolItems.Count(t => t.Category == "pkgmgr");
+                CountInstalledPkgMgrs = _allToolItems.Count(t => t.Category == "pkgmgr" && t.Installed);
+                CountUserPaths = pathEntries.Count;
+                UserPathIssueCount = pathEntries.Count(e => !e.Exists || e.Duplicate);
+                OnPropertyChanged(nameof(UserPathCountText));
+                OnPropertyChanged(nameof(ActiveRuntimesRatioText));
+                OnPropertyChanged(nameof(InstalledPkgMgrRatioText));
+                OnPropertyChanged(nameof(PathHealthSummary));
+
+                ApplyFilter();
+            });
+
+            if (probeSizes)
+            {
+                FireAndForget(() => ProbeAndApplyMissingSizesAsync(packagesSnapshot, seq), "Size probe");
+            }
+        }
+        catch (OperationCanceledException)
         {
-            _ = ProbeAndApplyMissingSizesAsync(packagesSnapshot, seq);
+        }
+        catch (Exception ex)
+        {
+            AppendLog("WARN", $"Runtime dashboard refresh failed: {ex.Message}", $"Gagal menyegarkan dashboard runtime: {ex.Message}");
         }
     }
 
@@ -3395,7 +3466,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 await RefreshRuntimeDashboardAsync(probeSizes: false).ConfigureAwait(false);
             }
         }
-        catch { }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            AppendLog("WARN", $"Size probe failed: {ex.Message}", $"Probe ukuran gagal: {ex.Message}");
+        }
     }
 
     private async Task<List<RuntimePackageItemViewModel>> BuildRuntimePackageItemsAsync(
@@ -3776,9 +3853,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         lock (_queueLock)
         {
-            var alreadyActive = ActiveQueueItems.Any(q =>
-                string.Equals(q.Key, key, StringComparison.OrdinalIgnoreCase) && q.CanCancel);
-            if (alreadyActive)
+            if (!_activeQueueKeys.Add(key))
             {
                 AppendLog("INFO",
                     $"{title} ({opLabel}) is already in the queue.",
@@ -3788,8 +3863,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var itemCts = new CancellationTokenSource();
-        QueueItemViewModel? vm = null;
-        vm = new QueueItemViewModel(
+        var vm = new QueueItemViewModel(
             key,
             title,
             opLabel,
@@ -3812,7 +3886,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 if (!_queueWorkerRunning)
                 {
                     _queueWorkerRunning = true;
-                    _ = ProcessQueueLoopAsync();
+                    FireAndForget(ProcessQueueLoopAsync, "Operation queue worker");
                 }
             }
         }
@@ -3826,6 +3900,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try { cts.Cancel(); } catch { }
         if (item.IsQueued)
         {
+            lock (_queueLock)
+            {
+                _activeQueueKeys.Remove(item.Key);
+            }
             item.Status = "cancelled";
             item.StatusText = L.QueueCancelled;
             item.IsIndeterminate = false;
@@ -3835,7 +3913,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task ProcessQueueLoopAsync()
     {
-        await _taskGate.WaitAsync().ConfigureAwait(false);
         var needRuntimeRefresh = false;
         var needCatalogRefresh = false;
 
@@ -3854,6 +3931,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             next = cand;
                             break;
                         }
+                        _activeQueueKeys.Remove(cand.Key);
                         cand.Cts.Dispose();
                     }
 
@@ -3865,61 +3943,73 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 }
 
                 var current = next;
-                _activeTaskCts = current.Cts;
-
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    IsBusy = true;
-                    current.Item.Status = "running";
-                    current.Item.StatusText = current.Item.OperationLabel;
-                    current.Item.IsIndeterminate = true;
-                });
+                await _taskGate.WaitAsync().ConfigureAwait(false);
+                Volatile.Write(ref _activeTaskCts, current.Cts);
 
                 try
                 {
-                    var scope = await current.ExecuteAsync(
-                        ev => UpdateQueueItemProgress(current.Item, ev, current.Item.OperationLabel),
-                        current.Cts.Token).ConfigureAwait(false);
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        IsBusy = true;
+                        current.Item.Status = "running";
+                        current.Item.StatusText = current.Item.OperationLabel;
+                        current.Item.IsIndeterminate = true;
+                    });
 
-                    if (scope == "runtime") needRuntimeRefresh = true;
-                    else if (scope == "catalog") needCatalogRefresh = true;
+                    try
+                    {
+                        var scope = await current.ExecuteAsync(
+                            ev => UpdateQueueItemProgress(current.Item, ev, current.Item.OperationLabel),
+                            current.Cts.Token).ConfigureAwait(false);
 
-                    await Dispatcher.UIThread.InvokeAsync(() =>
+                        if (scope == "runtime") needRuntimeRefresh = true;
+                        else if (scope == "catalog") needCatalogRefresh = true;
+
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            current.Item.Status = "done";
+                            current.Item.Percent = 100;
+                            current.Item.IsIndeterminate = false;
+                            current.Item.StatusText = L.QueueDone;
+                            current.Item.TransferText = string.Empty;
+                        });
+                    }
+                    catch (OperationCanceledException)
                     {
-                        current.Item.Status = "done";
-                        current.Item.Percent = 100;
-                        current.Item.IsIndeterminate = false;
-                        current.Item.StatusText = L.QueueDone;
-                        current.Item.TransferText = string.Empty;
-                    });
-                }
-                catch (OperationCanceledException)
-                {
-                    AppendLog("WARN", $"{current.Item.Title} cancelled.", $"{current.Item.Title} dibatalkan.");
-                    await Dispatcher.UIThread.InvokeAsync(() =>
+                        AppendLog("WARN", $"{current.Item.Title} cancelled.", $"{current.Item.Title} dibatalkan.");
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            current.Item.Status = "cancelled";
+                            current.Item.IsIndeterminate = false;
+                            current.Item.StatusText = L.QueueCancelled;
+                        });
+                    }
+                    catch (Exception ex)
                     {
-                        current.Item.Status = "cancelled";
-                        current.Item.IsIndeterminate = false;
-                        current.Item.StatusText = L.QueueCancelled;
-                    });
-                }
-                catch (Exception ex)
-                {
-                    AppendLog("ERROR",
-                        $"{current.Item.Title} failed: {ex.Message}",
-                        $"{current.Item.Title} gagal: {ex.Message}");
-                    await Dispatcher.UIThread.InvokeAsync(() =>
+                        AppendLog("ERROR",
+                            $"{current.Item.Title} failed: {ex.Message}",
+                            $"{current.Item.Title} gagal: {ex.Message}");
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            current.Item.Status = "failed";
+                            current.Item.IsIndeterminate = false;
+                            current.Item.StatusText = L.QueueFailed;
+                        });
+                    }
+                    finally
                     {
-                        current.Item.Status = "failed";
-                        current.Item.IsIndeterminate = false;
-                        current.Item.StatusText = L.QueueFailed;
-                    });
+                        Volatile.Write(ref _activeTaskCts, null);
+                        lock (_queueLock)
+                        {
+                            _activeQueueKeys.Remove(current.Key);
+                        }
+                        current.Cts.Dispose();
+                        _ = RemoveQueueItemAfterDelayAsync(current.Item, 2000);
+                    }
                 }
                 finally
                 {
-                    _activeTaskCts = null;
-                    current.Cts.Dispose();
-                    _ = RemoveQueueItemAfterDelayAsync(current.Item, 2000);
+                    _taskGate.Release();
                 }
 
                 // Refresh between items when nothing else is waiting so status badges update cleanly
@@ -3945,7 +4035,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         finally
         {
-            _taskGate.Release();
+            lock (_queueLock)
+            {
+                _queueWorkerRunning = false;
+            }
             Dispatcher.UIThread.Post(() =>
             {
                 IsBusy = false;
@@ -4017,8 +4110,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return false;
         }
 
-        _activeTaskCts = new CancellationTokenSource();
-        ct = _activeTaskCts.Token;
+        var cts = new CancellationTokenSource();
+        Volatile.Write(ref _activeTaskCts, cts);
+        ct = cts.Token;
         Dispatcher.UIThread.Post(() =>
         {
             IsBusy = true;
@@ -4028,8 +4122,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private void EndTask()
     {
-        _activeTaskCts?.Dispose();
-        _activeTaskCts = null;
+        var cts = Interlocked.Exchange(ref _activeTaskCts, null);
+        cts?.Dispose();
         _taskGate.Release();
         Dispatcher.UIThread.Post(() =>
         {
@@ -4041,6 +4135,36 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ProgressDetailText = string.Empty;
             ProgressTransferText = string.Empty;
         });
+    }
+
+    private static string CapitalizeMode(string? mode)
+    {
+        var trimmed = (mode ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return "Action";
+        }
+        return char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
+    }
+
+    private void FireAndForget(Func<Task> work, string context)
+    {
+        _ = RunSafeFireAndForgetAsync(work, context);
+    }
+
+    private async Task RunSafeFireAndForgetAsync(Func<Task> work, string context)
+    {
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            AppendLog("WARN", $"{context}: {ex.Message}", $"{context}: {ex.Message}");
+        }
     }
 
     private void SetProgress(string stage, double percent, string detail)
@@ -4296,18 +4420,47 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowEssentialsRestartAdmin));
         OnPropertyChanged(nameof(ActiveViewTitle));
         OnPropertyChanged(nameof(ActiveViewSubtitle));
+        OnPropertyChanged(nameof(CanRestorePreviousPath));
         NotifyInspectorVisibility();
     }
 
-    private void OpenShellTarget(string target)
+    private void OpenValidatedUrl(string? rawUrl)
     {
+        if (!ShellLaunchValidator.TryValidateHttpUrl(rawUrl, out var validUri) || validUri is null)
+        {
+            AppendLog("ERROR",
+                $"Blocked invalid URL scheme: {rawUrl}",
+                $"Skema URL ditolak demi keamanan: {rawUrl}");
+            return;
+        }
+
         try
         {
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(validUri.AbsoluteUri) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
-            AppendLog("ERROR", $"Failed to open {target}: {ex.Message}", $"Gagal membuka {target}: {ex.Message}");
+            AppendLog("ERROR", $"Failed to open {validUri.AbsoluteUri}: {ex.Message}", $"Gagal membuka {validUri.AbsoluteUri}: {ex.Message}");
+        }
+    }
+
+    private void OpenExistingPath(string? rawPath)
+    {
+        if (!ShellLaunchValidator.TryValidateExistingPath(rawPath, out var fullPath))
+        {
+            AppendLog("ERROR",
+                $"Blocked invalid or missing local path: {rawPath}",
+                $"Path lokal tidak valid atau tidak ditemukan: {rawPath}");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppendLog("ERROR", $"Failed to open {fullPath}: {ex.Message}", $"Gagal membuka {fullPath}: {ex.Message}");
         }
     }
 

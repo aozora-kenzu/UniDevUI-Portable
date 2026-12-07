@@ -29,9 +29,18 @@ public static class SettingsService
 
     public static AppSettings Normalize(AppSettings s)
     {
-        var baseDir = string.IsNullOrWhiteSpace(s.BaseDir)
-            ? AppSettings.DefaultBaseDir
-            : Path.GetFullPath(s.BaseDir.Trim());
+        var baseDir = AppSettings.DefaultBaseDir;
+        if (!string.IsNullOrWhiteSpace(s.BaseDir))
+        {
+            try
+            {
+                baseDir = Path.GetFullPath(s.BaseDir.Trim());
+            }
+            catch
+            {
+                baseDir = AppSettings.DefaultBaseDir;
+            }
+        }
 
         var lang = string.Equals(s.Language?.Trim(), "id", StringComparison.OrdinalIgnoreCase)
             ? "id"
@@ -52,6 +61,10 @@ public static class SettingsService
             _ => s.AutoCheckIntervalHours
         };
 
+        var intervalMinutes = s.AutoCheckIntervalMinutes == 0
+            ? 0
+            : (s.AutoCheckIntervalMinutes < 0 ? interval * 60 : Math.Clamp(s.AutoCheckIntervalMinutes, 15, 1440));
+
         var winW = s.WindowWidth > 0 ? Math.Clamp(s.WindowWidth, 1000, 7680) : 0;
         var winH = s.WindowHeight > 0 ? Math.Clamp(s.WindowHeight, 620, 4320) : 0;
 
@@ -63,7 +76,8 @@ public static class SettingsService
             AutoStart = s.AutoStart,
             StartInTray = s.StartInTray,
             AutoCheckUpdates = s.AutoCheckUpdates,
-            AutoCheckIntervalHours = interval,
+            AutoCheckIntervalHours = s.AutoCheckIntervalMinutes == 0 ? 0 : interval,
+            AutoCheckIntervalMinutes = intervalMinutes,
             DelayStartupScan = s.DelayStartupScan,
             LastCheckUnix = s.LastCheckUnix,
             WindowMaximized = s.WindowMaximized,
@@ -99,6 +113,7 @@ public static class SettingsService
         }
         catch
         {
+            AtomicFileService.PreserveCorruptFile(path);
             return DefaultSettings();
         }
     }
@@ -106,14 +121,8 @@ public static class SettingsService
     public static void Save(AppSettings settings, string? customPath = null)
     {
         var path = string.IsNullOrWhiteSpace(customPath) ? SettingsPath() : customPath;
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
         var normalized = Normalize(settings);
         var json = JsonSerializer.Serialize(normalized, JsonOptions);
-        File.WriteAllText(path, json);
+        AtomicFileService.WriteAllTextAtomic(path, json);
     }
 }

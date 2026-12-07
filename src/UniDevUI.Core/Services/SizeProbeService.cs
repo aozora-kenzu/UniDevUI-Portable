@@ -177,7 +177,7 @@ public static class SizeProbeService
         }
         catch
         {
-            // Ignore malformed cache file.
+            AtomicFileService.PreserveCorruptFile(cachePath);
         }
         return output;
     }
@@ -209,7 +209,7 @@ public static class SizeProbeService
         }
 
         var json = JsonSerializer.Serialize(toWrite, JsonOptions);
-        File.WriteAllText(cachePath, json);
+        AtomicFileService.WriteAllTextAtomic(cachePath, json);
     }
 
     public static string FormatBytes(long bytes)

@@ -67,4 +67,26 @@ public sealed class SettingsServiceTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void CorruptSettingsFileIsPreservedBeforeDefaultFallback()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-v2-corrupt-");
+        try
+        {
+            var path = Path.Combine(tempDir.FullName, "settings.json");
+            File.WriteAllText(path, "{ broken json !!!");
+
+            var loaded = SettingsService.Load(path);
+            Assert.Equal("en", loaded.Language);
+
+            var backups = Directory.GetFiles(tempDir.FullName, "settings.json.corrupt-*");
+            Assert.Single(backups);
+            Assert.Equal("{ broken json !!!", File.ReadAllText(backups[0]));
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
 }

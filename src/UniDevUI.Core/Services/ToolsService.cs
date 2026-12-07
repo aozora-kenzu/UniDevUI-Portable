@@ -1614,10 +1614,13 @@ public static partial class ToolsService
         if (isBatch)
         {
             si.FileName = "cmd.exe";
-            var joinedArgs = string.Join(" ", args.Select(QuoteCmdArg));
-            si.Arguments = string.IsNullOrEmpty(joinedArgs)
-                ? $"/d /c \"\"{exe}\"\""
-                : $"/d /c \"\"{exe}\" {joinedArgs}\"";
+            si.ArgumentList.Add("/d");
+            si.ArgumentList.Add("/c");
+            si.ArgumentList.Add(exe);
+            foreach (var a in args)
+            {
+                si.ArgumentList.Add(a);
+            }
         }
         else
         {
@@ -1628,17 +1631,6 @@ public static partial class ToolsService
             }
         }
         return si;
-    }
-
-    private static string QuoteCmdArg(string arg)
-    {
-        if (string.IsNullOrEmpty(arg))
-        {
-            return "\"\"";
-        }
-        return arg.IndexOfAny([' ', '\t', '"']) >= 0
-            ? "\"" + arg.Replace("\"", "\\\"") + "\""
-            : arg;
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunProcessCaptureAsync(

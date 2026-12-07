@@ -261,6 +261,10 @@ public static partial class PackageManagerHubService
                 listCts.CancelAfter(TimeSpan.FromSeconds(18));
                 perMgr[idx] = await ListInstalledByManagerAsync(mgrId, exe, baseDir, listCts.Token).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch
             {
                 perMgr[idx] = [];
@@ -398,9 +402,9 @@ public static partial class PackageManagerHubService
     {
         var mgr = NormalizeManager(manager);
         var id = (pkgId ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(id))
+        if (!IsSafePackageId(mgr, id))
         {
-            throw new ArgumentException("Empty package ID.", nameof(pkgId));
+            throw new ArgumentException($"Invalid or unsafe package identifier '{id}' for {mgr}.", nameof(pkgId));
         }
 
         var exe = ToolsService.FindPkgMgrExe(mgr, baseDir);
@@ -427,6 +431,10 @@ public static partial class PackageManagerHubService
                 else
                 {
                     var src = (source ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(src) && !IsSafeSimplePkgId(src))
+                    {
+                        throw new ArgumentException($"Invalid Scoop bucket source '{src}'.", nameof(source));
+                    }
                     var target = !string.IsNullOrEmpty(src) && !id.Contains('/') ? $"{src}/{id}" : id;
                     args = ["install", target];
                 }
@@ -474,15 +482,11 @@ public static partial class PackageManagerHubService
                 };
                 break;
             case ManagerPSGallery:
-                if (!IsSafeSimplePkgId(id))
-                {
-                    throw new ArgumentException($"Invalid PowerShell Gallery package identifier: {id}");
-                }
                 var psCmd = normMode switch
                 {
-                    "update" => $"try {{ Update-PSResource -Name '{id}' -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop }} catch {{ Update-Module -Name '{id}' -Force }}",
-                    "uninstall" => $"try {{ Uninstall-PSResource -Name '{id}' -Quiet -ErrorAction Stop }} catch {{ Uninstall-Module -Name '{id}' -AllVersions -Force }}",
-                    _ => $"try {{ Install-PSResource -Name '{id}' -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop }} catch {{ Install-Module -Name '{id}' -Scope CurrentUser -Force -AllowClobber }}",
+                    "update" => $"try {{ Update-PSResource -Name '{id}' -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop }} catch {{ Update-Module -Name '{id}' -Force -ErrorAction Stop }}",
+                    "uninstall" => $"try {{ Uninstall-PSResource -Name '{id}' -Quiet -ErrorAction Stop }} catch {{ Uninstall-Module -Name '{id}' -AllVersions -Force -ErrorAction Stop }}",
+                    _ => $"try {{ Install-PSResource -Name '{id}' -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop }} catch {{ Install-Module -Name '{id}' -Scope CurrentUser -Force -AllowClobber -ErrorAction Stop }}",
                 };
                 args = ["-NoProfile", "-NonInteractive", "-Command", psCmd];
                 break;
@@ -1238,7 +1242,7 @@ public static partial class PackageManagerHubService
             fastCts.CancelAfter(TimeSpan.FromSeconds(15));
             var (exitFast, outFast) = await RunCaptureAsync(fastExe, [q], envPath, fastCts.Token).ConfigureAwait(false);
             var fastRows = ParseScoopSearchFast(outFast);
-            if (fastRows.Count > 0 || exitFast == 0)
+            if (fastRows.Count > 0)
             {
                 return fastRows;
             }
@@ -1749,7 +1753,6 @@ public static partial class PackageManagerHubService
 
         var entries = await FetchODataEntriesAsync(endpoint, ct).ConfigureAwait(false);
         var chosen = entries.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase))
-                     ?? entries.FirstOrDefault()
                      ?? throw new KeyNotFoundException($"Package {id} not found on {mgrId} feed.");
 
         var tags = chosen.Tags.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -2134,9 +2137,64 @@ public static partial class PackageManagerHubService
         return (proc.ExitCode, string.IsNullOrWhiteSpace(stdout) ? stderr : stdout);
     }
 
+    public static bool IsSafePackageId(string? manager, string? pkgId)
+    {
+        var id = (pkgId ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(id) || id.Length > 128 || id.StartsWith('-'))
+        {
+            return false;
+        }
+
+        foreach (var ch in id)
+        {
+            if (char.IsWhiteSpace(ch) || ch is '&' or '|' or ';' or '>' or '<' or '^' or '%' or '!' or '"' or '\'' or '`' or '$' or '(' or ')' or '\\' or '\0')
+            {
+                return false;
+            }
+        }
+
+        var mgr = NormalizeManager(manager);
+        switch (mgr)
+        {
+            case ManagerNpm:
+            case ManagerPnpm:
+            case ManagerBun:
+                if (id.StartsWith('@'))
+                {
+                    var slash = id.IndexOf('/');
+                    if (slash <= 1 || slash == id.Length - 1 || id.IndexOf('/', slash + 1) >= 0)
+                    {
+                        return false;
+                    }
+                    var scope = id[1..slash];
+                    var name = id[(slash + 1)..];
+                    return IsSafeSimplePkgId(scope) && IsSafeSimplePkgId(name);
+                }
+                return IsSafeSimplePkgId(id);
+
+            case ManagerScoop:
+                if (id.Contains('/'))
+                {
+                    var slash = id.IndexOf('/');
+                    if (slash <= 0 || slash == id.Length - 1 || id.IndexOf('/', slash + 1) >= 0)
+                    {
+                        return false;
+                    }
+                    var bucket = id[..slash];
+                    var app = id[(slash + 1)..];
+                    return IsSafeSimplePkgId(bucket) && IsSafeSimplePkgId(app);
+                }
+                return IsSafeSimplePkgId(id);
+
+            default:
+                return id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '+');
+        }
+    }
+
     private static bool IsSafeSimplePkgId(string id) =>
         !string.IsNullOrEmpty(id) &&
         id.Length <= 128 &&
+        !id.StartsWith('-') &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
     private static string FirstNonEmpty(params string?[] values)

@@ -12,7 +12,11 @@ namespace UniDevUI.Core.Services;
 
 public static class ArchiveService
 {
-    private const string SevenZipStandaloneUrl = "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe";
+    public const long DefaultMaxDownloadBytes = 2L * 1024 * 1024 * 1024; // 2 GB cap
+    public const int MaxArchiveEntries = 100_000;
+    public const long MaxArchiveTotalBytes = 4L * 1024 * 1024 * 1024; // 4 GB cap
+    public const long MaxArchiveSingleFileBytes = 1L * 1024 * 1024 * 1024; // 1 GB cap
+    public const double MaxCompressionRatio = 100.0;
 
     private static readonly HttpClient DownloadClient = CreateDownloadClient();
 
@@ -24,7 +28,7 @@ public static class ArchiveService
         };
         var client = new HttpClient(handler)
         {
-            Timeout = Timeout.InfiniteTimeSpan,
+            Timeout = TimeSpan.FromMinutes(15),
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (Windows Portable Package Manager)");
         return client;
@@ -36,7 +40,16 @@ public static class ArchiveService
         Action<ProgressEvent>? onProgress,
         BiLogger? log,
         CancellationToken ct = default)
-        => DownloadFileNamedAsync(rawUrl, cacheDir, null, onProgress, log, ct);
+        => DownloadFileNamedAsync(rawUrl, cacheDir, null, onProgress, log, DefaultMaxDownloadBytes, null, null, ct);
+
+    public static Task<string> DownloadFileNamedAsync(
+        string rawUrl,
+        string cacheDir,
+        string? preferredName,
+        Action<ProgressEvent>? onProgress,
+        BiLogger? log,
+        CancellationToken ct = default)
+        => DownloadFileNamedAsync(rawUrl, cacheDir, preferredName, onProgress, log, DefaultMaxDownloadBytes, null, null, ct);
 
     public static async Task<string> DownloadFileNamedAsync(
         string rawUrl,
@@ -44,8 +57,16 @@ public static class ArchiveService
         string? preferredName,
         Action<ProgressEvent>? onProgress,
         BiLogger? log,
+        long maxBytes,
+        string? expectedSha256 = null,
+        long? expectedSize = null,
         CancellationToken ct = default)
     {
+        if (maxBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxBytes), "Max download size must be positive.");
+        }
+
         Directory.CreateDirectory(cacheDir);
         var tempPart = Path.Combine(cacheDir, $"dl-{RandomHex(6)}.part");
 
@@ -72,7 +93,9 @@ public static class ArchiveService
 
             try
             {
-                var resolvedName = await DownloadSingleAsync(targetUrl, tempPart, onProgress, ct).ConfigureAwait(false);
+                var resolvedName = await DownloadSingleAsync(targetUrl, tempPart, onProgress, maxBytes, ct).ConfigureAwait(false);
+                VerifyFileIntegrity(tempPart, expectedSha256, expectedSize);
+
                 var finalName = SanitizeFileName(preferredName);
                 if (string.IsNullOrEmpty(finalName))
                 {
@@ -107,10 +130,51 @@ public static class ArchiveService
         throw lastErr ?? new InvalidOperationException("Download failed.");
     }
 
+    public static string ComputeSha256Hex(string filePath)
+    {
+        using var fs = File.OpenRead(filePath);
+        var hash = SHA256.HashData(fs);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public static void VerifyFileIntegrity(string filePath, string? expectedSha256, long? expectedSize)
+    {
+        var fi = new FileInfo(filePath);
+        if (!fi.Exists)
+        {
+            throw new FileNotFoundException("Downloaded file not found for integrity verification.", filePath);
+        }
+
+        if (expectedSize is > 0 && fi.Length != expectedSize.Value)
+        {
+            throw new InvalidDataException(
+                $"File size mismatch: expected {expectedSize.Value} bytes, got {fi.Length} bytes.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            var cleanExpected = expectedSha256.Trim().ToLowerInvariant();
+            if (cleanExpected.StartsWith("sha256:", StringComparison.Ordinal))
+            {
+                cleanExpected = cleanExpected["sha256:".Length..].Trim();
+            }
+
+            var actual = ComputeSha256Hex(filePath);
+            if (!CryptographicOperations.FixedTimeEquals(
+                    Encoding.ASCII.GetBytes(actual),
+                    Encoding.ASCII.GetBytes(cleanExpected)))
+            {
+                throw new InvalidDataException(
+                    $"SHA-256 verification failed: expected {cleanExpected}, got {actual}.");
+            }
+        }
+    }
+
     private static async Task<string> DownloadSingleAsync(
         string targetUrl,
         string partPath,
         Action<ProgressEvent>? onProgress,
+        long maxBytes,
         CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, targetUrl);
@@ -123,6 +187,10 @@ public static class ArchiveService
 
         var resolvedName = FileNameFromResponse(resp, targetUrl);
         var total = resp.Content.Headers.ContentLength ?? -1;
+        if (total > maxBytes)
+        {
+            throw new InvalidDataException($"Remote file size ({total} bytes) exceeds maximum limit ({maxBytes} bytes).");
+        }
 
         await using var netStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         await using var outStream = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
@@ -157,8 +225,12 @@ public static class ArchiveService
             {
                 break;
             }
-            await outStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             downloaded += read;
+            if (downloaded > maxBytes)
+            {
+                throw new InvalidDataException($"Download exceeded maximum limit of {maxBytes} bytes.");
+            }
+            await outStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             Emit(force: false);
         }
 
@@ -242,14 +314,59 @@ public static class ArchiveService
             {
                 Directory.CreateDirectory(parentTarget);
             }
-            DeleteDirectoryRobust(targetDir);
-            MoveDirectoryContents(preparedDir, targetDir);
 
-            if (string.Equals(appId, "python", StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(Path.Combine(targetDir, "python.exe")))
+            string? backupDir = null;
+            if (Directory.Exists(targetDir))
             {
-                var pipBat = Path.Combine(targetDir, "pip.bat");
-                File.WriteAllText(pipBat, "@echo off\r\n\"%~dp0python.exe\" -m pip %*\r\n", new UTF8Encoding(false));
+                backupDir = $"{targetDir}.old-{RandomHex(4)}";
+                MoveDirectoryContents(targetDir, backupDir);
+                DeleteDirectoryRobust(targetDir);
+            }
+
+            try
+            {
+                MoveDirectoryContents(preparedDir, targetDir);
+                if (!Directory.Exists(targetDir) ||
+                    !Directory.EnumerateFiles(targetDir, "*", SearchOption.AllDirectories).Any())
+                {
+                    throw new InvalidDataException($"Package installation produced an empty directory at '{targetDir}'.");
+                }
+
+                if (string.Equals(appId, "python", StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(Path.Combine(targetDir, "python.exe")))
+                {
+                    var pipBat = Path.Combine(targetDir, "pip.bat");
+                    File.WriteAllText(pipBat, "@echo off\r\n\"%~dp0python.exe\" -m pip %*\r\n", new UTF8Encoding(false));
+                }
+
+                if (!string.IsNullOrEmpty(backupDir))
+                {
+                    try
+                    {
+                        DeleteDirectoryRobust(backupDir);
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup of old version backup once new install is verified.
+                    }
+                }
+            }
+            catch
+            {
+                if (!string.IsNullOrEmpty(backupDir) && Directory.Exists(backupDir))
+                {
+                    try
+                    {
+                        DeleteDirectoryRobust(targetDir);
+                        MoveDirectoryContents(backupDir, targetDir);
+                        DeleteDirectoryRobust(backupDir);
+                    }
+                    catch
+                    {
+                        // Best-effort rollback if target replacement fails.
+                    }
+                }
+                throw;
             }
 
             onProgress?.Invoke(new ProgressEvent("extract", 100, Detail: "Selesai"));
@@ -393,18 +510,87 @@ public static class ArchiveService
         Directory.Delete(dir, recursive: true);
     }
 
-    private static void ExtractZip(string archivePath, string destDir, CancellationToken ct)
+    private static void CopyStreamWithLimits(
+        Stream src,
+        Stream dst,
+        ref long totalBytes,
+        long maxTotalBytes,
+        long maxSingleFileBytes,
+        CancellationToken ct)
+    {
+        var buffer = new byte[65536];
+        long singleFileBytes = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var read = src.Read(buffer, 0, buffer.Length);
+            if (read <= 0)
+            {
+                break;
+            }
+            singleFileBytes += read;
+            if (singleFileBytes > maxSingleFileBytes)
+            {
+                throw new InvalidDataException($"Archive entry exceeds maximum single-file size limit ({maxSingleFileBytes} bytes).");
+            }
+            totalBytes += read;
+            if (totalBytes > maxTotalBytes)
+            {
+                throw new InvalidDataException($"Archive exceeds maximum total extracted size limit ({maxTotalBytes} bytes).");
+            }
+            dst.Write(buffer, 0, read);
+        }
+    }
+
+    private static void ExtractZip(string archivePath, string destDir, CancellationToken ct) =>
+        ExtractZipWithLimits(
+            archivePath,
+            destDir,
+            MaxArchiveEntries,
+            MaxArchiveTotalBytes,
+            MaxArchiveSingleFileBytes,
+            MaxCompressionRatio,
+            ct);
+
+    public static void ExtractZipWithLimits(
+        string archivePath,
+        string destDir,
+        int maxEntries,
+        long maxTotalBytes,
+        long maxSingleFileBytes,
+        double maxCompressionRatio,
+        CancellationToken ct)
     {
         using var archive = ZipFile.OpenRead(archivePath);
+        var entryCount = 0;
+        long totalBytes = 0;
+
         foreach (var entry in archive.Entries)
         {
             ct.ThrowIfCancellationRequested();
+            if (++entryCount > maxEntries)
+            {
+                throw new InvalidDataException($"Archive exceeds maximum entry count limit ({maxEntries}).");
+            }
+
             var target = SafeJoin(destDir, entry.FullName);
             if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
             {
                 Directory.CreateDirectory(target);
                 continue;
             }
+
+            if (entry.Length > maxSingleFileBytes)
+            {
+                throw new InvalidDataException($"Archive entry '{entry.FullName}' exceeds single-file size limit ({maxSingleFileBytes} bytes).");
+            }
+            if (entry.Length >= 10L * 1024 * 1024 &&
+                entry.CompressedLength > 0 &&
+                ((double)entry.Length / entry.CompressedLength) > maxCompressionRatio)
+            {
+                throw new InvalidDataException($"Archive entry '{entry.FullName}' exceeds safe compression ratio ({maxCompressionRatio}:1).");
+            }
+
             var parent = Path.GetDirectoryName(target);
             if (!string.IsNullOrEmpty(parent))
             {
@@ -412,7 +598,7 @@ public static class ArchiveService
             }
             using var src = entry.Open();
             using var dst = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
-            src.CopyTo(dst);
+            CopyStreamWithLimits(src, dst, ref totalBytes, maxTotalBytes, maxSingleFileBytes, ct);
         }
     }
 
@@ -440,6 +626,8 @@ public static class ArchiveService
     {
         using var reader = new TarReader(tarStream, leaveOpen: true);
         TarEntry? entry;
+        var entryCount = 0;
+        long totalBytes = 0;
         while ((entry = reader.GetNextEntry()) is not null)
         {
             ct.ThrowIfCancellationRequested();
@@ -447,6 +635,10 @@ public static class ArchiveService
             if (string.IsNullOrWhiteSpace(rawName) || rawName == "." || rawName == "./")
             {
                 continue;
+            }
+            if (++entryCount > MaxArchiveEntries)
+            {
+                throw new InvalidDataException($"Archive exceeds maximum entry count limit ({MaxArchiveEntries}).");
             }
             var target = SafeJoin(destDir, rawName);
 
@@ -457,6 +649,10 @@ public static class ArchiveService
                     break;
                 case TarEntryType.RegularFile:
                 case TarEntryType.V7RegularFile:
+                    if (entry.Length > MaxArchiveSingleFileBytes)
+                    {
+                        throw new InvalidDataException($"Archive entry '{rawName}' exceeds single-file size limit ({MaxArchiveSingleFileBytes} bytes).");
+                    }
                     var parent = Path.GetDirectoryName(target);
                     if (!string.IsNullOrEmpty(parent))
                     {
@@ -465,7 +661,7 @@ public static class ArchiveService
                     if (entry.DataStream is not null)
                     {
                         using var dst = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
-                        entry.DataStream.CopyTo(dst);
+                        CopyStreamWithLimits(entry.DataStream, dst, ref totalBytes, MaxArchiveTotalBytes, MaxArchiveSingleFileBytes, ct);
                     }
                     else
                     {
@@ -473,24 +669,35 @@ public static class ArchiveService
                     }
                     break;
                 case TarEntryType.SymbolicLink:
-                    try
-                    {
-                        var linkParent = Path.GetDirectoryName(target);
-                        if (!string.IsNullOrEmpty(linkParent))
-                        {
-                            Directory.CreateDirectory(linkParent);
-                        }
-                        if (!string.IsNullOrWhiteSpace(entry.LinkName))
-                        {
-                            File.CreateSymbolicLink(target, entry.LinkName);
-                        }
-                    }
-                    catch
-                    {
-                        // Symlink creation may require Developer Mode on Windows; skip gracefully.
-                    }
+                case TarEntryType.HardLink:
+                    ValidateTarLinkTarget(destDir, target, entry.LinkName);
+                    // Skip filesystem symlink/hardlink creation safely after validating link targets do not escape destDir.
                     break;
             }
+        }
+    }
+
+    public static void ValidateTarLinkTarget(string destDir, string entryTargetPath, string? linkName)
+    {
+        if (string.IsNullOrWhiteSpace(linkName))
+        {
+            return;
+        }
+
+        var normalizedLink = linkName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar).Trim();
+        var trimmedStart = normalizedLink.TrimStart(Path.DirectorySeparatorChar);
+        if (Path.IsPathRooted(normalizedLink) || (trimmedStart.Length >= 2 && trimmedStart[1] == ':'))
+        {
+            throw new InvalidOperationException($"Unsafe absolute archive link target detected: {linkName}");
+        }
+
+        var fullDest = Path.GetFullPath(destDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var entryParent = Path.GetDirectoryName(entryTargetPath) ?? fullDest;
+        var resolvedTarget = Path.GetFullPath(Path.Combine(entryParent, normalizedLink));
+        if (!resolvedTarget.Equals(fullDest, StringComparison.OrdinalIgnoreCase) &&
+            !resolvedTarget.StartsWith(fullDest + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Unsafe archive link traversal detected: {linkName}");
         }
     }
 
@@ -501,11 +708,14 @@ public static class ArchiveService
         BiLogger? log,
         CancellationToken ct)
     {
+        Exception? sharpErr = null;
         try
         {
             await Task.Run(() =>
             {
                 using var archive = SevenZipArchive.OpenArchive(archivePath);
+                var entryCount = 0;
+                long totalBytes = 0;
                 foreach (var entry in archive.Entries)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -513,11 +723,25 @@ public static class ArchiveService
                     {
                         continue;
                     }
+                    if (++entryCount > MaxArchiveEntries)
+                    {
+                        throw new InvalidDataException($"Archive exceeds maximum entry count limit ({MaxArchiveEntries}).");
+                    }
                     var target = SafeJoin(destDir, entry.Key);
                     if (entry.IsDirectory)
                     {
                         Directory.CreateDirectory(target);
                         continue;
+                    }
+                    if (entry.Size > MaxArchiveSingleFileBytes)
+                    {
+                        throw new InvalidDataException($"Archive entry '{entry.Key}' exceeds single-file size limit ({MaxArchiveSingleFileBytes} bytes).");
+                    }
+                    if (entry.Size >= 10L * 1024 * 1024 &&
+                        entry.CompressedSize > 0 &&
+                        ((double)entry.Size / entry.CompressedSize) > MaxCompressionRatio)
+                    {
+                        throw new InvalidDataException($"Archive entry '{entry.Key}' exceeds safe compression ratio ({MaxCompressionRatio}:1).");
                     }
                     var parent = Path.GetDirectoryName(target);
                     if (!string.IsNullOrEmpty(parent))
@@ -526,7 +750,7 @@ public static class ArchiveService
                     }
                     using var src = entry.OpenEntryStream();
                     using var dst = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
-                    src.CopyTo(dst);
+                    CopyStreamWithLimits(src, dst, ref totalBytes, MaxArchiveTotalBytes, MaxArchiveSingleFileBytes, ct);
                 }
             }, ct).ConfigureAwait(false);
             return;
@@ -535,20 +759,23 @@ public static class ArchiveService
         {
             throw;
         }
-        catch
+        catch (Exception ex)
         {
-            // Fallback to external 7zr.exe helper if SharpCompress fails on a specific archive variant.
+            sharpErr = ex;
+            log?.Invoke("WARN",
+                $"SharpCompress .7z extraction failed ({ex.Message}); checking verified local 7z fallback...",
+                $"Ekstraksi SharpCompress .7z gagal ({ex.Message}); memeriksa fallback 7z lokal...");
         }
 
         var sevenExe = FindSevenZipBinary(baseDir);
         if (string.IsNullOrEmpty(sevenExe))
         {
-            log?.Invoke("INFO",
-                "7zr.exe helper not found for .7z extraction, downloading standalone 7zr.exe...",
-                "Mencari helper 7zr.exe untuk ekstrak .7z, mengunduh standalone 7zr.exe...");
-            var cacheDir = Path.Combine(baseDir, "_cache");
-            sevenExe = await DownloadFileAsync(SevenZipStandaloneUrl, cacheDir, null, log, ct).ConfigureAwait(false);
+            throw new InvalidOperationException(
+                $"Failed extracting .7z via SharpCompress and no pre-installed local 7z/7zr binary was found: {sharpErr?.Message}",
+                sharpErr);
         }
+
+        await ValidateSevenZipEntriesAsync(sevenExe, archivePath, destDir, ct).ConfigureAwait(false);
 
         using var proc = new Process
         {
@@ -574,6 +801,92 @@ public static class ArchiveService
         if (proc.ExitCode != 0)
         {
             throw new InvalidOperationException($"Gagal mengekstrak .7z ({Path.GetFileName(sevenExe)}): exit {proc.ExitCode}\n{outText}");
+        }
+    }
+
+    private static async Task ValidateSevenZipEntriesAsync(
+        string sevenExe,
+        string archivePath,
+        string destDir,
+        CancellationToken ct)
+    {
+        using var listProc = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = sevenExe,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            }
+        };
+        listProc.StartInfo.ArgumentList.Add("l");
+        listProc.StartInfo.ArgumentList.Add("-slt");
+        listProc.StartInfo.ArgumentList.Add(archivePath);
+
+        listProc.Start();
+        var outTask = listProc.StandardOutput.ReadToEndAsync(ct);
+        var errTask = listProc.StandardError.ReadToEndAsync(ct);
+        await listProc.WaitForExitAsync(ct).ConfigureAwait(false);
+        var listOut = await outTask.ConfigureAwait(false);
+        var listErr = await errTask.ConfigureAwait(false);
+        if (listProc.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"7z archive pre-scan failed (exit {listProc.ExitCode}): {listErr}");
+        }
+
+        string? currentPath = null;
+        var entryCount = 0;
+        long totalDeclaredBytes = 0;
+        foreach (var rawLine in listOut.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.StartsWith("Path = ", StringComparison.OrdinalIgnoreCase))
+            {
+                var relPath = line["Path = ".Length..].Trim();
+                // Skip header line echoing archive file path itself
+                if (!string.IsNullOrEmpty(relPath) && !string.Equals(relPath, archivePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (++entryCount > MaxArchiveEntries)
+                    {
+                        throw new InvalidDataException($"Archive exceeds maximum entry count limit ({MaxArchiveEntries}).");
+                    }
+                    currentPath = SafeJoin(destDir, relPath);
+                }
+            }
+            else if (line.StartsWith("Size = ", StringComparison.OrdinalIgnoreCase) && currentPath is not null)
+            {
+                var sizeRaw = line["Size = ".Length..].Trim();
+                if (long.TryParse(sizeRaw, out var sizeVal) && sizeVal > 0)
+                {
+                    if (sizeVal > MaxArchiveSingleFileBytes)
+                    {
+                        throw new InvalidDataException($"Archive entry exceeds maximum single-file size limit ({MaxArchiveSingleFileBytes} bytes).");
+                    }
+                    totalDeclaredBytes += sizeVal;
+                    if (totalDeclaredBytes > MaxArchiveTotalBytes)
+                    {
+                        throw new InvalidDataException($"Archive exceeds maximum total extracted size limit ({MaxArchiveTotalBytes} bytes).");
+                    }
+                }
+            }
+            else if (line.StartsWith("Symbolic Link = ", StringComparison.OrdinalIgnoreCase))
+            {
+                var target = line["Symbolic Link = ".Length..].Trim();
+                if (!string.IsNullOrEmpty(target))
+                {
+                    ValidateTarLinkTarget(destDir, currentPath ?? destDir, target);
+                }
+            }
+            else if (line.StartsWith("Hard Link = ", StringComparison.OrdinalIgnoreCase))
+            {
+                var target = line["Hard Link = ".Length..].Trim();
+                if (!string.IsNullOrEmpty(target))
+                {
+                    ValidateTarLinkTarget(destDir, currentPath ?? destDir, target);
+                }
+            }
         }
     }
 

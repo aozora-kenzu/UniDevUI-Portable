@@ -12,13 +12,18 @@ $selfContainedFlag = if ($SelfContained.IsPresent) { "true" } else { "false" }
 
 Write-Host "Publishing UniDevUI v2 (win-x64, SelfContained=$selfContainedFlag) to $resolvedOut ..."
 
+if (Test-Path $resolvedOut) {
+    Remove-Item -LiteralPath $resolvedOut -Recurse -Force
+}
+New-Item -ItemType Directory -Path $resolvedOut -Force | Out-Null
+
 & dotnet publish $projectPath `
     -c Release `
     -r win-x64 `
     --self-contained $selfContainedFlag `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=$selfContainedFlag `
+    -p:EnableCompressionInSingleFile=true `
     -p:PublishTrimmed=false `
     -p:DebugType=none `
     -o $resolvedOut
@@ -32,5 +37,10 @@ if (-not (Test-Path $exePath)) {
     throw "Expected output executable was not produced: $exePath"
 }
 
+$hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$shaFile = "$exePath.sha256"
+[System.IO.File]::WriteAllText($shaFile, "$hash  UniDevUI.exe`n", (New-Object System.Text.UTF8Encoding($false)))
+
 $sizeMb = [Math]::Round((Get-Item $exePath).Length / 1MB, 2)
 Write-Host "Published: $exePath ($sizeMb MB)"
+Write-Host "SHA-256:   $hash ($shaFile)"
