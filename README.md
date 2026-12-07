@@ -22,6 +22,10 @@ Built with <strong>.NET 10</strong> + <strong>Avalonia UI 11</strong> &middot; Z
   </a>
 </p>
 
+<br />
+
+<img src="docs/screenshots/runtimes.png" alt="UniDevUI v2 Main Workspace" width="900" />
+
 </div>
 
 ---
@@ -31,6 +35,20 @@ Built with <strong>.NET 10</strong> + <strong>Avalonia UI 11</strong> &middot; Z
 **UniDevUI v2** is a fast, portable Windows desktop utility designed for developers who want clean, reproducible environments without OS registry clutter. Version 2 is rebuilt natively from the ground up on **.NET 10** and **Avalonia UI 11**, delivering an ultra-crisp Zed-inspired Master-Detail workspace with zero embedded browser (no WebView2 overhead).
 
 Install and switch portable language runtimes, bootstrap 10 CLI package managers cleanly under HKCU User `PATH`, manage curated Windows apps via Winget + ConPTY progress streaming, review cross-ecosystem updates selectively, and run automated background checks directly from the System Tray.
+
+---
+
+## Screenshots
+
+| Workspace Overview (`Home`) | Portable Runtimes & Inspector (`Runtimes`) |
+| :---: | :---: |
+| <img src="docs/screenshots/dashboard.png" alt="Workspace Overview" /> | <img src="docs/screenshots/runtimes.png" alt="Portable Runtimes & Inspector" /> |
+| **CLI Tools & Package Managers (`CLI & Mgr`)** | **Curated Windows Apps (`Win Apps`)** |
+| <img src="docs/screenshots/tools.png" alt="CLI Tools & Package Managers" /> | <img src="docs/screenshots/apps.png" alt="Curated Windows Apps" /> |
+| **Selective Updates & Policies (`Updates`)** | **User PATH Inspector (`PATH`)** |
+| <img src="docs/screenshots/updates.png" alt="Multi-Ecosystem Updates" /> | <img src="docs/screenshots/path.png" alt="User PATH Inspector" /> |
+| **Activity & Terminal Logs (`Logs`)** | **Configs, Winget Speed & About (`Configs`)** |
+| <img src="docs/screenshots/logs.png" alt="Activity & Terminal Logs" /> | <img src="docs/screenshots/configs.png" alt="Configuration & About" /> |
 
 ---
 
