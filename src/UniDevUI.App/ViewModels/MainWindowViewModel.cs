@@ -25,12 +25,13 @@ public sealed partial class TerminalLogRow : ObservableObject
     public string Level => _entry.Level;
     public string Message { get; private set; } = string.Empty;
 
-    public bool IsError => string.Equals(Level, "ERROR", StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(Level, "STDERR", StringComparison.OrdinalIgnoreCase);
+    public bool IsError => string.Equals(Level, "ERROR", StringComparison.OrdinalIgnoreCase);
     public bool IsWarn => string.Equals(Level, "WARN", StringComparison.OrdinalIgnoreCase);
     public bool IsOk => string.Equals(Level, "OK", StringComparison.OrdinalIgnoreCase);
     public bool IsCmd => string.Equals(Level, "CMD", StringComparison.OrdinalIgnoreCase);
-    public bool IsOut => string.Equals(Level, "STDOUT", StringComparison.OrdinalIgnoreCase);
+    public bool IsOut => string.Equals(Level, "STDOUT", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(Level, "STDERR", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(Level, "OUT", StringComparison.OrdinalIgnoreCase);
 
     public void UpdateLanguage(string language)
     {
@@ -39,15 +40,34 @@ public sealed partial class TerminalLogRow : ObservableObject
     }
 }
 
-public sealed partial class MainWindowViewModel : ObservableObject
+public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
-    public const string AppVersion = "2.0.2";
+    public static readonly string AppVersion = ResolveAppVersion();
+
+    private static string ResolveAppVersion()
+    {
+        var asm = typeof(MainWindowViewModel).Assembly;
+        var info = asm.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plusIdx = info.IndexOf('+');
+            return (plusIdx >= 0 ? info[..plusIdx] : info).Trim();
+        }
+
+        var ver = asm.GetName().Version;
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.3";
+    }
+
+    private volatile bool _disposed;
 
     private readonly string _appDir;
     private readonly string _sizeCachePath;
     private readonly string _iconCachePath;
     private readonly ConcurrentDictionary<string, long> _urlSizes;
     private readonly Dictionary<string, string> _selectedVersionByApp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _selectedToolVariantById = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _batchSelectedIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _selectedUpdateKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _taskGate = new(1, 1);
@@ -141,7 +161,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private string _primaryTab = "runtimes"; // "runtimes" | "essentials"
 
     [ObservableProperty]
-    private string _activeSection = "runtimes"; // "dashboard" | "runtimes" | "tools" | "apps" | "updates" | "search" | "path" | "settings"
+    private string _activeSection = "runtimes"; // "dashboard" | "runtimes" | "tools" | "apps" | "installed" | "updates" | "search" | "path" | "settings"
 
     [ObservableProperty]
     private string _toolsSubFilter = "all"; // "all" | "cli" | "pkgmgr"
@@ -174,7 +194,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private string _searchQuery = string.Empty;
 
     [ObservableProperty]
-    private string _installedSubTab = "updates"; // "updates" | "all" | "ignored"
+    private string _installedSubTab = "updates"; // "updates" | "ignored"
+
+    [ObservableProperty]
+    private string _installedOriginTab = "user"; // "user" | "windows" | "all"
 
     [ObservableProperty]
     private string _installedManagerFilter = "all";
@@ -367,6 +390,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private int _countInstalledTotal;
 
     [ObservableProperty]
+    private int _countUserInstalledApps;
+
+    [ObservableProperty]
+    private int _countWindowsBuiltInApps;
+
+    [ObservableProperty]
     private int _countIgnoredOnly;
 
     [ObservableProperty]
@@ -410,7 +439,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public bool IsSectionRuntimes => ActiveSection == "runtimes";
     public bool IsSectionTools => ActiveSection == "tools";
     public bool IsSectionApps => ActiveSection == "apps";
+    public bool IsSectionInstalled => ActiveSection == "installed";
     public bool IsSectionUpdates => ActiveSection == "updates";
+    public bool IsSectionInstalledOrUpdates => IsSectionInstalled || IsSectionUpdates;
     public bool IsSectionSearch => ActiveSection == "search";
     public bool IsSectionPath => ActiveSection == "path";
     public bool IsSectionLogs => ActiveSection == "logs";
@@ -427,11 +458,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public bool IsToolsSubCli => ToolsSubFilter == "cli";
     public bool IsToolsSubPkgMgr => ToolsSubFilter == "pkgmgr";
 
-    public bool ShowInspectorPane => IsInspectorOpen && (IsSectionRuntimes || IsSectionTools || IsSectionApps || IsSectionUpdates || IsSectionSearch);
+    public bool ShowInspectorPane => IsInspectorOpen && (IsSectionRuntimes || IsSectionTools || IsSectionApps || IsSectionInstalled || IsSectionUpdates || IsSectionSearch);
     public bool HasSelectedRuntimePackage => IsSectionRuntimes && SelectedRuntimePackage is not null;
     public bool HasSelectedToolItem => IsSectionTools && SelectedToolItem is not null;
     public bool HasSelectedEssentialItem => IsSectionApps && SelectedEssentialItem is not null;
-    public bool HasSelectedInstalledItem => IsSectionUpdates && SelectedInstalledItem is not null;
+    public bool HasSelectedInstalledItem => IsSectionInstalledOrUpdates && SelectedInstalledItem is not null;
     public bool HasSelectedSearchItem => IsSectionSearch && SelectedSearchItem is not null;
     public bool ShowInspectorAppMetadata => HasSelectedEssentialItem || HasSelectedInstalledItem || HasSelectedSearchItem;
     public bool InspectorHasEmptySelection => ShowInspectorPane &&
@@ -472,6 +503,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
             "downloaders" => $"{L.RailWinApps} / {L.NavDownloaders}",
             _ => $"{L.RailWinApps} / All",
         },
+        "installed" => InstalledOriginTab switch
+        {
+            "windows" => $"{L.RailInstalled} / {L.TabWindowsBuiltIn} ({CountWindowsBuiltInApps})",
+            "all" => $"{L.RailInstalled} / {L.TabAllInstalled} ({CountInstalledTotal})",
+            _ => $"{L.RailInstalled} / {L.TabUserApps} ({CountUserInstalledApps})",
+        },
         "updates" => $"{L.RailUpdates} ({CountUpdatesAvailable})",
         "search" => L.NavPackageSearch,
         "path" => L.NavUserPath,
@@ -486,6 +523,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         "runtimes" => L.RuntimeHeaderTitle,
         "tools" => ToolsSubFilter == "pkgmgr" ? L.PkgMgrHeaderTitle : L.CliToolsHeaderTitle,
         "apps" => L.EssentialsHeaderTitle,
+        "installed" => L.InstalledAppsHeaderTitle,
         "updates" => L.InstalledHeaderTitle,
         "search" => L.SearchHeaderTitle,
         "path" => L.PathInspectorTitle,
@@ -500,6 +538,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         "runtimes" => L.RuntimeHeaderSubtitle,
         "tools" => ToolsSubFilter == "pkgmgr" ? L.PkgMgrHeaderSubtitle : L.CliToolsHeaderSubtitle,
         "apps" => L.EssentialsHeaderSubtitle,
+        "installed" => L.InstalledAppsHeaderSubtitle,
         "updates" => L.InstalledHeaderSubtitle,
         "search" => L.SearchHeaderSubtitle,
         "path" => L.PathInspectorSubtitle,
@@ -517,17 +556,25 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public bool HasUpdateSelection => UpdateSelectedCount > 0;
     public string UpdateSelectedButtonText => $"{L.BtnUpdateSelected} ({UpdateSelectedCount})";
-    public bool ShowUpdateSelectAllCheckbox => FilteredInstalledApps.Any(x => x.CanSelectForUpdate);
+    public bool ShowUpdateSelectAllCheckbox => IsSectionUpdates && FilteredInstalledApps.Any(x => x.CanSelectForUpdate);
     public bool CanRunPrimaryUpdate => HasUpdateSelection || CanUpdateAll;
+    public bool ShowPrimaryUpdateAction => IsSectionUpdates && CanRunPrimaryUpdate;
+    public bool ShowClearUpdateSelection => IsSectionUpdates && HasUpdateSelection;
+    public string InstalledSectionSearchPlaceholder => IsSectionInstalled ? L.SearchInstalledPlaceholder : L.SearchAppsPlaceholder;
     public string PrimaryUpdateActionButtonText => HasUpdateSelection ? UpdateSelectedButtonText : UpdateAllButtonText;
 
     public string UpdatesSubTabText => $"{L.TabUpdatesOnly} ({CountUpdatesAvailable})";
     public string AllInstalledSubTabText => $"{L.TabAllInstalled} ({CountInstalledTotal})";
+    public string UserAppsSubTabText => $"{L.TabUserApps} ({CountUserInstalledApps})";
+    public string WindowsBuiltInSubTabText => $"{L.TabWindowsBuiltIn} ({CountWindowsBuiltInApps})";
     public string IgnoredSubTabText => $"{L.TabIgnoredPinned} ({CountIgnoredOnly})";
 
     public bool IsInstalledSubUpdates => InstalledSubTab == "updates";
-    public bool IsInstalledSubAll => InstalledSubTab == "all";
     public bool IsInstalledSubIgnored => InstalledSubTab == "ignored";
+
+    public bool IsInstalledOriginUser => InstalledOriginTab == "user";
+    public bool IsInstalledOriginWindows => InstalledOriginTab == "windows";
+    public bool IsInstalledOriginAll => InstalledOriginTab == "all";
 
     public bool IsMgrFilterAll => InstalledManagerFilter == "all";
     public bool IsMgrFilterWinget => InstalledManagerFilter == "winget";
@@ -544,7 +591,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public bool CanUpdateAll => !IsBusy && CountUpdatesAvailable > 0;
     public string UpdateAllButtonText => $"{L.BtnUpdateAll} ({CountUpdatesAvailable})";
-    public bool ShowEmptyInstalledMessage => ShowInstalledUpdatesView && FilteredInstalledApps.Count == 0;
+    public bool ShowEmptyInstalledMessage => IsSectionInstalledOrUpdates && FilteredInstalledApps.Count == 0;
 
     public bool IsSearchSrcAll => UnifiedSearchSourceFilter == "all";
     public bool IsSearchSrcWinget => UnifiedSearchSourceFilter == "winget";
@@ -729,7 +776,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         if (value is not null) _lastSelectedInstalledKey = $"{value.Manager}:{value.Id}";
         NotifyInspectorVisibility();
-        if (IsSectionUpdates && value is not null)
+        if (IsSectionInstalledOrUpdates && value is not null)
         {
             _ = LoadInspectorDetailsAsync(value.Manager, value.Id, value.Name, value.Source);
         }
@@ -769,8 +816,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
     partial void OnInstalledSubTabChanged(string value)
     {
         OnPropertyChanged(nameof(IsInstalledSubUpdates));
-        OnPropertyChanged(nameof(IsInstalledSubAll));
         OnPropertyChanged(nameof(IsInstalledSubIgnored));
+        ApplyFilter();
+    }
+
+    partial void OnInstalledOriginTabChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsInstalledOriginUser));
+        OnPropertyChanged(nameof(IsInstalledOriginWindows));
+        OnPropertyChanged(nameof(IsInstalledOriginAll));
+        OnPropertyChanged(nameof(ActiveBreadcrumb));
         ApplyFilter();
     }
 
@@ -932,6 +987,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(UpdateSelectedButtonText));
         OnPropertyChanged(nameof(PrimaryUpdateActionButtonText));
         OnPropertyChanged(nameof(CanRunPrimaryUpdate));
+        OnPropertyChanged(nameof(ShowPrimaryUpdateAction));
+        OnPropertyChanged(nameof(ShowClearUpdateSelection));
     }
 
     partial void OnCountUpdatesAvailableChanged(int value)
@@ -940,13 +997,31 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(UpdatesSubTabText));
         OnPropertyChanged(nameof(CanUpdateAll));
         OnPropertyChanged(nameof(CanRunPrimaryUpdate));
+        OnPropertyChanged(nameof(ShowPrimaryUpdateAction));
         OnPropertyChanged(nameof(UpdateAllButtonText));
         OnPropertyChanged(nameof(PrimaryUpdateActionButtonText));
         OnPropertyChanged(nameof(ActiveBreadcrumb));
         NotifyTrayUpdateStatus(forceDesktopNotify: false);
     }
 
-    partial void OnCountInstalledTotalChanged(int value) => OnPropertyChanged(nameof(AllInstalledSubTabText));
+    partial void OnCountInstalledTotalChanged(int value)
+    {
+        OnPropertyChanged(nameof(AllInstalledSubTabText));
+        OnPropertyChanged(nameof(ActiveBreadcrumb));
+    }
+
+    partial void OnCountUserInstalledAppsChanged(int value)
+    {
+        OnPropertyChanged(nameof(UserAppsSubTabText));
+        OnPropertyChanged(nameof(ActiveBreadcrumb));
+    }
+
+    partial void OnCountWindowsBuiltInAppsChanged(int value)
+    {
+        OnPropertyChanged(nameof(WindowsBuiltInSubTabText));
+        OnPropertyChanged(nameof(ActiveBreadcrumb));
+    }
+
     partial void OnCountIgnoredOnlyChanged(int value) => OnPropertyChanged(nameof(IgnoredSubTabText));
 
     partial void OnIsWingetAvailableChanged(bool value)
@@ -995,15 +1070,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ? value.IconUrl
             : IconDatabaseService.Default.Lookup(value.Manager, value.Id, value.Name).Icon;
 
-        _ = LoadDetailsIconAsync(value.Manager, value.Id, value.Name, url, seq);
+        var allowSys = IsSectionInstalledOrUpdates ||
+                       (IsSectionApps && SelectedEssentialItem?.Installed == true) ||
+                       (IsSectionSearch && SelectedSearchItem?.Installed == true);
+
+        _ = LoadDetailsIconAsync(value.Manager, value.Id, value.Name, url, value.Homepage, allowSys, seq);
     }
 
-    private async Task LoadDetailsIconAsync(string manager, string id, string name, string url, int seq)
+    private async Task LoadDetailsIconAsync(string manager, string id, string name, string url, string homepage, bool allowSystemIcon, int seq)
     {
         try
         {
             var bmp = await AppIconCacheService.Default
-                .GetPackageIconAsync(manager, id, name, url)
+                .GetPackageIconAsync(manager, id, name, url, homepageUrl: homepage, allowSystemIcon: allowSystemIcon)
                 .ConfigureAwait(false);
             if (bmp is not null && Volatile.Read(ref _detailsIconSeq) == seq)
             {
@@ -1057,9 +1136,18 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 }
                 ActiveSection = "apps";
                 break;
+            case "installed":
+                PrimaryTab = "essentials";
+                EssentialCategory = "installed";
+                ActiveSection = "installed";
+                break;
             case "updates":
                 PrimaryTab = "essentials";
                 EssentialCategory = "installed";
+                if (InstalledSubTab == "all")
+                {
+                    InstalledSubTab = "updates";
+                }
                 ActiveSection = "updates";
                 break;
             case "search":
@@ -1112,13 +1200,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private void SelectEssentialCategory(string category)
     {
         EssentialCategory = category;
-        if (category == "installed") ActiveSection = "updates";
+        if (category == "installed") ActiveSection = "installed";
         else if (category == "search") ActiveSection = "search";
         else ActiveSection = "apps";
     }
 
     [RelayCommand]
     private void SelectInstalledSubTab(string tab) => InstalledSubTab = tab;
+
+    [RelayCommand]
+    private void SelectInstalledOriginTab(string tab)
+    {
+        var norm = (tab ?? "user").Trim().ToLowerInvariant();
+        InstalledOriginTab = norm is "windows" or "all" ? norm : "user";
+    }
 
     [RelayCommand]
     private void SelectInstalledManagerFilter(string mgr) => InstalledManagerFilter = mgr;
@@ -1151,7 +1246,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(PrimaryUpdateActionButtonText));
         OnPropertyChanged(nameof(UpdatesSubTabText));
         OnPropertyChanged(nameof(AllInstalledSubTabText));
+        OnPropertyChanged(nameof(UserAppsSubTabText));
+        OnPropertyChanged(nameof(WindowsBuiltInSubTabText));
         OnPropertyChanged(nameof(IgnoredSubTabText));
+        OnPropertyChanged(nameof(InstalledSectionSearchPlaceholder));
         OnPropertyChanged(nameof(UpdateAllButtonText));
         OnPropertyChanged(nameof(ActiveViewTitle));
         OnPropertyChanged(nameof(ActiveViewSubtitle));
@@ -1503,6 +1601,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             ct).ConfigureAwait(false);
                     }
                     ToolsService.InvalidateStatusCache();
+                    ApplyOptimisticPackageMutation(captured.Manager, captured.PackageId, "update");
                     return "catalog";
                 },
                 iconBitmap: vmItem?.IconBitmap,
@@ -1882,22 +1981,57 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task CheckLtsUpdatesAsync()
+    private Task CheckLtsUpdatesAsync() => RunUpdateCheckCoreAsync(checkRuntimes: true, checkTools: true);
+
+    [RelayCommand]
+    private Task CheckRuntimeUpdatesAsync() => RunUpdateCheckCoreAsync(checkRuntimes: true, checkTools: false);
+
+    [RelayCommand]
+    private Task CheckToolUpdatesAsync() => RunUpdateCheckCoreAsync(checkRuntimes: false, checkTools: true);
+
+    private async Task RunUpdateCheckCoreAsync(bool checkRuntimes, bool checkTools)
     {
         if (!TryBeginTask(out var ct)) return;
 
         try
         {
-            SetProgress("install", -1, L.IsIndonesian ? "Memeriksa versi LTS & tool..." : "Checking LTS & tool versions...");
-            AppendLog("INFO",
-                "Checking latest LTS & stable versions for packages and CLI/SDK tools...",
-                "Memeriksa versi LTS & stabil terbaru untuk paket dan CLI/SDK tools...");
+            var progressMsg = (checkRuntimes, checkTools) switch
+            {
+                (true, false) => L.IsIndonesian ? "Memeriksa versi LTS & stabil runtime..." : "Checking runtime LTS & stable versions...",
+                (false, true) => L.IsIndonesian ? "Memeriksa versi terbaru CLI & package manager..." : "Checking latest CLI & package manager versions...",
+                _ => L.IsIndonesian ? "Memeriksa versi LTS runtime & tool..." : "Checking runtime LTS & tool versions...",
+            };
+            SetProgress("install", -1, progressMsg);
 
-            var confPath = PackagesConfigService.EnsureConfig(_appDir);
-            var (pkgs, _) = PackagesConfigService.ParseFile(confPath);
+            if (checkRuntimes && checkTools)
+            {
+                AppendLog("INFO",
+                    "Checking latest LTS & stable versions for runtimes and CLI/SDK tools...",
+                    "Memeriksa versi LTS & stabil terbaru untuk runtime dan CLI/SDK tools...");
+            }
+            else if (checkRuntimes)
+            {
+                AppendLog("INFO",
+                    "Checking latest LTS & stable versions for portable runtimes...",
+                    "Memeriksa versi LTS & stabil terbaru untuk portable runtimes...");
+            }
+            else
+            {
+                AppendLog("INFO",
+                    "Checking latest versions for CLI/SDK tools & package managers...",
+                    "Memeriksa versi terbaru untuk CLI/SDK tools & package managers...");
+            }
 
-            var ltsTask = LtsUpdaterService.FetchAllUpdatesAsync(pkgs, 4, AppendLog, ct);
-            var toolsTask = ToolsService.RefreshLatestToolVersionsAsync(AppendLog, ct);
+            var confPath = checkRuntimes ? PackagesConfigService.EnsureConfig(_appDir) : string.Empty;
+            var pkgs = checkRuntimes ? PackagesConfigService.ParseFile(confPath).Packages : [];
+
+            var ltsTask = checkRuntimes
+                ? LtsUpdaterService.FetchAllUpdatesAsync(pkgs, 4, AppendLog, ct)
+                : Task.FromResult(new Dictionary<string, List<VersionEntry>>(StringComparer.OrdinalIgnoreCase));
+            var toolsTask = checkTools
+                ? ToolsService.RefreshLatestToolVersionsAsync(AppendLog, ct)
+                : Task.FromResult(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
             await Task.WhenAll(ltsTask, toolsTask).ConfigureAwait(false);
 
             var updates = await ltsTask.ConfigureAwait(false);
@@ -1922,9 +2056,18 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     LoadConfigurations(initialLoad: false, silent: true);
                 });
 
-                AppendLog("OK",
-                    $"Update check finished: packages.conf updated ({updates.Count} apps), {toolResults.Count} CLI/SDK tools checked.",
-                    $"Pengecekan update selesai: packages.conf diperbarui ({updates.Count} aplikasi), {toolResults.Count} CLI/SDK tool diperiksa.");
+                if (checkTools)
+                {
+                    AppendLog("OK",
+                        $"Update check finished: packages.conf updated ({updates.Count} runtimes), {toolResults.Count} CLI/SDK tools checked.",
+                        $"Pengecekan update selesai: packages.conf diperbarui ({updates.Count} runtime), {toolResults.Count} CLI/SDK tool diperiksa.");
+                }
+                else
+                {
+                    AppendLog("OK",
+                        $"Runtime update check finished: packages.conf updated ({updates.Count} runtimes).",
+                        $"Pengecekan update runtime selesai: packages.conf diperbarui ({updates.Count} runtime).");
+                }
             }
             else if (toolResults.Count > 0)
             {
@@ -1943,15 +2086,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     "Pengecekan update selesai: tidak ada pembaruan yang berhasil diambil dari sumber resmi.");
             }
 
-            await RefreshRuntimeDashboardAsync(probeSizes: true).ConfigureAwait(false);
+            await RefreshRuntimeDashboardAsync(probeSizes: checkRuntimes).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            AppendLog("WARN", "LTS update check cancelled.", "Pemeriksaan update LTS dibatalkan.");
+            AppendLog("WARN", "Update check cancelled.", "Pemeriksaan update dibatalkan.");
         }
         catch (Exception ex)
         {
-            AppendLog("ERROR", $"LTS update check failed: {ex.Message}", $"Pemeriksaan update LTS gagal: {ex.Message}");
+            AppendLog("ERROR", $"Update check failed: {ex.Message}", $"Pemeriksaan update gagal: {ex.Message}");
         }
         finally
         {
@@ -2192,6 +2335,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 AppendLog("OK",
                     $"{target.Name} ({mode}) completed.",
                     $"{target.Name} ({mode}) selesai diproses.");
+                ApplyOptimisticPackageMutation(PackageManagerHubService.ManagerWinget, target.WingetId, mode);
                 return "catalog";
             },
             iconBitmap: vmEss?.IconBitmap,
@@ -2250,6 +2394,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         onProg,
                         wCt).ConfigureAwait(false);
                     AppendLog("OK", $"{display} ({mode}) completed.", $"{display} ({mode}) selesai diproses.");
+                    ApplyOptimisticPackageMutation(PackageManagerHubService.ManagerWinget, trimmedId, mode);
                     return "catalog";
                 },
                 iconBitmap: vmPkgIcon,
@@ -2281,6 +2426,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     ct).ConfigureAwait(false);
                 ToolsService.InvalidateStatusCache();
                 AppendLog("OK", $"[{mgr}] {mode} {display} completed.", $"[{mgr}] {mode} {display} selesai.");
+                ApplyOptimisticPackageMutation(mgr, trimmedId, mode);
                 return "catalog";
             },
             iconBitmap: vmPkgIcon,
@@ -2485,9 +2631,90 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await RebuildCatalogViewsAsync().ConfigureAwait(false);
     }
 
+    private PackageDetails? TryBuildLocalUnmanagedWingetDetails(string manager, string id, string name, string source)
+    {
+        if (!string.Equals(PackageManagerHubService.NormalizeManager(manager), PackageManagerHubService.ManagerWinget, StringComparison.OrdinalIgnoreCase) ||
+            WingetService.IsManageableWingetId(id))
+        {
+            return null;
+        }
+
+        var rawId = (id ?? string.Empty).Trim();
+        var isMsix = rawId.StartsWith(@"MSIX\", StringComparison.OrdinalIgnoreCase);
+        var isArp = rawId.StartsWith(@"ARP\", StringComparison.OrdinalIgnoreCase) ||
+                    rawId.StartsWith(@"LOCAL\", StringComparison.OrdinalIgnoreCase);
+
+        var installedItem = _allInstalledItems.FirstOrDefault(i =>
+            string.Equals(i.Manager, PackageManagerHubService.ManagerWinget, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(i.Id, rawId, StringComparison.OrdinalIgnoreCase));
+
+        var version = installedItem?.InstalledVer ?? string.Empty;
+        var publisher = string.Empty;
+        if (isArp)
+        {
+            var lastSlash = rawId.LastIndexOf('\\');
+            var subKey = lastSlash >= 0 && lastSlash + 1 < rawId.Length ? rawId[(lastSlash + 1)..].Trim() : string.Empty;
+            var reg = _regApps.FirstOrDefault(r =>
+                (!string.IsNullOrEmpty(subKey) && string.Equals(r.SubKeyName, subKey, StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(r.DisplayName, name, StringComparison.OrdinalIgnoreCase));
+            if (reg is not null)
+            {
+                publisher = reg.Publisher;
+                if (string.IsNullOrEmpty(version)) version = reg.DisplayVersion;
+            }
+        }
+        else if (isMsix)
+        {
+            var rest = rawId[5..];
+            var dot = rest.IndexOf('.');
+            if (dot > 0)
+            {
+                publisher = rest[..dot];
+            }
+        }
+
+        var resolvedSource = !string.IsNullOrWhiteSpace(source)
+            ? source
+            : (isMsix ? "MSIX" : (isArp ? "Windows Registry (ARP)" : "Local Windows App"));
+
+        var description = isMsix
+            ? (L.IsIndonesian
+                ? "Aplikasi MSIX / paket sistem Windows lokal. Metadata katalog Winget daring tidak tersedia untuk entri ini."
+                : "Local Windows MSIX / system package. Online Winget catalog metadata is not available for this entry.")
+            : (L.IsIndonesian
+                ? "Aplikasi desktop terdeteksi dari Windows Registry (ARP). Metadata katalog Winget daring tidak tersedia untuk entri ini."
+                : "Desktop application detected from Windows Registry (ARP). Online Winget catalog metadata is not available for this entry.");
+
+        return new PackageDetails
+        {
+            Manager = PackageManagerHubService.ManagerWinget,
+            Id = rawId,
+            Name = string.IsNullOrWhiteSpace(name) ? rawId : name,
+            Version = version,
+            Source = resolvedSource,
+            Publisher = publisher,
+            InstallerType = isMsix ? "msix" : (isArp ? "arp" : string.Empty),
+            Description = description,
+            IconUrl = IconDatabaseService.Default.Lookup(manager, rawId, name).Icon,
+            Loaded = true,
+        };
+    }
+
     private async Task LoadInspectorDetailsAsync(string manager, string id, string name, string source)
     {
         var seq = Interlocked.Increment(ref _inspectorDetailsSeq);
+        var localDetails = TryBuildLocalUnmanagedWingetDetails(manager, id, name, source);
+        if (localDetails is not null)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (seq != Volatile.Read(ref _inspectorDetailsSeq)) return;
+                IsDetailsLoading = false;
+                SelectedPackageDetails = localDetails;
+            });
+            return;
+        }
+
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             if (seq != Volatile.Read(ref _inspectorDetailsSeq)) return;
@@ -2550,7 +2777,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             _ = LoadInspectorDetailsAsync(PackageManagerHubService.ManagerWinget, SelectedEssentialItem.WingetId, SelectedEssentialItem.Name, SelectedEssentialItem.Source);
         }
-        else if (IsSectionUpdates && SelectedInstalledItem is not null)
+        else if (IsSectionInstalledOrUpdates && SelectedInstalledItem is not null)
         {
             _ = LoadInspectorDetailsAsync(SelectedInstalledItem.Manager, SelectedInstalledItem.Id, SelectedInstalledItem.Name, SelectedInstalledItem.Source);
         }
@@ -2574,6 +2801,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private async Task ShowPackageDetailsAsync(string manager, string id, string name, string source)
     {
         IsDetailsOpen = true;
+        var localDetails = TryBuildLocalUnmanagedWingetDetails(manager, id, name, source);
+        if (localDetails is not null)
+        {
+            IsDetailsLoading = false;
+            SelectedPackageDetails = localDetails;
+            return;
+        }
+
         IsDetailsLoading = true;
         SelectedPackageDetails = new PackageDetails
         {
@@ -2774,32 +3009,47 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    private Task RunToolActionAsync(string toolId, string mode)
+    private Task RunToolActionAsync(string toolId, string mode, string? variant = null)
     {
         var toolItem = _allToolItems.FirstOrDefault(t => string.Equals(t.Id, toolId, StringComparison.OrdinalIgnoreCase));
+        var effectiveVariant = !string.IsNullOrWhiteSpace(variant) ? variant : toolItem?.SelectedVariant?.Key;
         var toolName = toolItem?.Name ?? toolId;
+        if (string.Equals(toolId, "vsbuildtools", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(effectiveVariant))
+        {
+            toolName = ToolsService.ResolveVsBuildToolsSpec(effectiveVariant).DisplayName;
+        }
 
         if (GuardRequiresAdmin(toolName, RequiresElevationForTool(toolId)))
         {
             return Task.CompletedTask;
         }
 
+        if (!string.IsNullOrWhiteSpace(effectiveVariant))
+        {
+            _selectedToolVariantById[toolId] = effectiveVariant;
+        }
+
         var opLabel = CapitalizeMode(mode);
+        var queueKey = string.IsNullOrWhiteSpace(effectiveVariant)
+            ? $"tool:{toolId}:{mode}"
+            : $"tool:{toolId}:{effectiveVariant}:{mode}";
         EnqueueOperation(
-            $"tool:{toolId}:{mode}",
+            queueKey,
             toolName,
             opLabel,
             async (onProg, ct) =>
             {
-                AppendLog("INFO", $"Starting tool {toolId} ({mode})...", $"Menjalankan {mode} tool {toolId}...");
+                var logLabel = string.IsNullOrWhiteSpace(effectiveVariant) ? toolId : $"{toolId} ({effectiveVariant})";
+                AppendLog("INFO", $"Starting tool {logLabel} ({mode})...", $"Menjalankan {mode} tool {logLabel}...");
                 await ToolsService.InstallToolAsync(
                     toolId,
                     mode,
                     OutputDirPath,
                     AppendLog,
                     onProg,
-                    ct).ConfigureAwait(false);
-                AppendLog("OK", $"Tool {toolId} ({mode}) finished.", $"Proses {mode} pada tool {toolId} selesai.");
+                    ct,
+                    effectiveVariant).ConfigureAwait(false);
+                AppendLog("OK", $"Tool {logLabel} ({mode}) finished.", $"Proses {mode} pada tool {logLabel} selesai.");
                 return "runtime";
             },
             iconBitmap: toolItem?.IconBitmap,
@@ -2952,6 +3202,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         var updated = await IconDatabaseService.Default.EnsureSyncedAsync(_iconCachePath).ConfigureAwait(false);
                         if (updated && seq == Volatile.Read(ref _catalogVersion))
                         {
+                            AppIconCacheService.Default.InvalidatePackageCache();
                             await RebuildCatalogViewsAsync().ConfigureAwait(false);
                         }
                     }
@@ -2969,8 +3220,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
             var envTask = WingetService.CheckEnvironmentAsync();
             var regTask = Task.Run(WingetService.QueryRegistryUninstallApps);
             var pkgMgrTask = PackageManagerHubService.QueryAllInstalledAsync(baseDir);
+            var wingetListTask = !string.IsNullOrEmpty(ToolsService.FindWingetExe())
+                ? WingetService.QueryInstalledEntriesAsync()
+                : Task.FromResult((
+                    new Dictionary<string, WingetTableRow>(StringComparer.OrdinalIgnoreCase),
+                    new Dictionary<string, WingetTableRow>(StringComparer.OrdinalIgnoreCase),
+                    new List<WingetTableRow>()));
 
-            await Task.WhenAll(envTask, regTask, pkgMgrTask).ConfigureAwait(false);
+            await Task.WhenAll(envTask, regTask, pkgMgrTask, wingetListTask).ConfigureAwait(false);
             var env = await envTask.ConfigureAwait(false);
             var regApps = await regTask.ConfigureAwait(false);
             var (pkgEnvs, pkgRows) = await pkgMgrTask.ConfigureAwait(false);
@@ -2980,7 +3237,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             var wingetRows = new List<WingetTableRow>();
             if (env.WingetAvailable)
             {
-                (byId, byName, wingetRows) = await WingetService.QueryInstalledEntriesAsync().ConfigureAwait(false);
+                (byId, byName, wingetRows) = await wingetListTask.ConfigureAwait(false);
             }
 
             if (seq != Volatile.Read(ref _catalogVersion))
@@ -2995,6 +3252,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _wingetRows = wingetRows;
             _pkgMgrEnvs = pkgEnvs;
             _pkgMgrRows = pkgRows;
+            AppIconCacheService.Default.UpdateSystemIconCatalog(regApps);
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -3126,11 +3384,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _allEssentialItems = essVms;
             _allInstalledItems = installedVms;
             BatchSelectedCount = _allEssentialItems.Count(e => e.IsSelectedForBatch);
-            CountUpdatesAvailable = _allInstalledItems.Count(i => !i.Ignored && i.HasUpdate);
-            CountInstalledTotal = _allInstalledItems.Count(i => !i.Ignored);
-            CountIgnoredOnly = _allInstalledItems.Count(i => i.Ignored || i.HasPauseBadge || i.HasSkippedBadge);
+            UpdateInstalledCounters();
             ApplyFilter();
         });
+    }
+
+    private static bool IsInstalledCatalogItem(InstalledAppItemViewModel item) =>
+        !item.Ignored || !string.IsNullOrEmpty(item.InstalledVer);
+
+    private void UpdateInstalledCounters()
+    {
+        CountUpdatesAvailable = _allInstalledItems.Count(i => !i.Ignored && i.HasUpdate);
+        CountInstalledTotal = _allInstalledItems.Count(IsInstalledCatalogItem);
+        CountUserInstalledApps = _allInstalledItems.Count(i => IsInstalledCatalogItem(i) && !i.IsWindowsBuiltIn);
+        CountWindowsBuiltInApps = _allInstalledItems.Count(i => IsInstalledCatalogItem(i) && i.IsWindowsBuiltIn);
+        CountIgnoredOnly = _allInstalledItems.Count(i => i.Ignored || i.HasPauseBadge || i.HasSkippedBadge);
     }
 
     private List<InstalledAppItemViewModel> BuildInstalledAppViewModels(
@@ -3201,7 +3469,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     ? r.IconUrl
                     : IconDatabaseService.Default.Lookup(PackageManagerHubService.ManagerWinget, id, r.Name).Icon,
                 !fullIgn && !verSkipped && !string.IsNullOrEmpty(avail) && manageable && _selectedUpdateKeys.Contains($"{PackageManagerHubService.ManagerWinget}:{id}"),
-                OnInstalledUpdateSelectionChanged));
+                OnInstalledUpdateSelectionChanged,
+                WingetService.IsWindowsBuiltInApp(PackageManagerHubService.ManagerWinget, id, r.Name, r.Source)));
         }
 
         foreach (var p in pkgRows)
@@ -3288,7 +3557,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ShowPackageDetailsAsync,
                 IconDatabaseService.Default.Lookup(mgr, rawId, ig.Name).Icon,
                 false,
-                OnInstalledUpdateSelectionChanged));
+                OnInstalledUpdateSelectionChanged,
+                WingetService.IsWindowsBuiltInApp(mgr, rawId, ig.Name, ig.Source)));
         }
 
         output.Sort((a, b) =>
@@ -3330,7 +3600,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ShowPackageDetailsAsync,
             !string.IsNullOrWhiteSpace(r.IconUrl)
                 ? r.IconUrl
-                : IconDatabaseService.Default.Lookup(r.Manager, r.Id, r.Name).Icon)).ToList();
+                : IconDatabaseService.Default.Lookup(r.Manager, r.Id, r.Name).Icon,
+            r.Homepage)).ToList();
 
     private void OnEssentialBatchSelectionChanged()
     {
@@ -3385,9 +3656,22 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             foreach (var t in toolStatuses)
             {
-                if (t.Id == "vsbuildtools" && _urlSizes.TryGetValue(ToolsService.VsBootstrapUrl, out var vsSz))
+                if (t.Id == "vsbuildtools")
                 {
-                    t.DownloadSize = vsSz;
+                    foreach (var v in t.Variants)
+                    {
+                        var vUrl = ToolsService.ResolveVsBuildToolsSpec(v.Key).BootstrapUrl;
+                        if (_urlSizes.TryGetValue(vUrl, out var vSz))
+                        {
+                            v.DownloadSize = vSz;
+                        }
+                    }
+
+                    var defUrl = ToolsService.ResolveVsBuildToolsSpec(t.DefaultVariant).BootstrapUrl;
+                    if (_urlSizes.TryGetValue(defUrl, out var vsSz))
+                    {
+                        t.DownloadSize = vsSz;
+                    }
                 }
             }
 
@@ -3405,9 +3689,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     }
                 }
 
+                foreach (var oldTool in _allToolItems)
+                {
+                    if (oldTool.SelectedVariant is not null)
+                    {
+                        _selectedToolVariantById[oldTool.Id] = oldTool.SelectedVariant.Key;
+                    }
+                }
+
                 _allPackageItems = pkgItems;
                 _allToolItems = toolStatuses
-                    .Select(st => new ToolItemViewModel(st, IsBusy, L, RunToolActionAsync, AddCustomDirToPathAsync))
+                    .Select(st =>
+                    {
+                        _selectedToolVariantById.TryGetValue(st.Id, out var savedVariant);
+                        return new ToolItemViewModel(st, IsBusy, L, RunToolActionAsync, AddCustomDirToPathAsync, savedVariant);
+                    })
                     .ToList();
                 _allUserPathItems = pathEntries
                     .Select(e => new UserPathEntryViewModel(
@@ -3454,7 +3750,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         try
         {
-            var urls = packages.SelectMany(p => p.Versions.Select(v => v.Url)).Append(ToolsService.VsBootstrapUrl);
+            var urls = packages.SelectMany(p => p.Versions.Select(v => v.Url))
+                .Append(ToolsService.Vs2026BootstrapUrl)
+                .Append(ToolsService.Vs2022BootstrapUrl);
             var discovered = await SizeProbeService.ProbeMissingSizesAsync(urls, _urlSizes).ConfigureAwait(false);
             if (discovered.Count == 0) return;
 
@@ -3742,11 +4040,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         FilteredInstalledApps.Clear();
+        var showUpdateCheckboxes = IsSectionUpdates;
         foreach (var item in _allInstalledItems)
         {
-            if (InstalledSubTab == "updates" && (item.Ignored || !item.HasUpdate)) continue;
-            if (InstalledSubTab == "all" && item.Ignored) continue;
-            if (InstalledSubTab == "ignored" && !item.Ignored && !item.HasPauseBadge && !item.HasSkippedBadge) continue;
+            item.ShowSelectionCheckbox = showUpdateCheckboxes;
+            if (IsSectionInstalled)
+            {
+                if (!IsInstalledCatalogItem(item)) continue;
+                if (InstalledOriginTab == "user" && item.IsWindowsBuiltIn) continue;
+                if (InstalledOriginTab == "windows" && !item.IsWindowsBuiltIn) continue;
+            }
+            else
+            {
+                if (InstalledSubTab == "updates" && (item.Ignored || !item.HasUpdate)) continue;
+                if (InstalledSubTab == "ignored" && !item.Ignored && !item.HasPauseBadge && !item.HasSkippedBadge) continue;
+            }
             if (InstalledManagerFilter != "all" &&
                 !string.Equals(item.Manager, InstalledManagerFilter, StringComparison.OrdinalIgnoreCase))
             {
@@ -3839,6 +4147,49 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ?? FilteredSearchResults.FirstOrDefault();
 
         NotifyInspectorVisibility();
+    }
+
+    private void ApplyOptimisticPackageMutation(string manager, string pkgId, string mode)
+    {
+        var normMode = (mode ?? string.Empty).Trim().ToLowerInvariant();
+        if (normMode is not ("update" or "uninstall"))
+        {
+            return;
+        }
+
+        var mgr = PackageManagerHubService.NormalizeManager(manager);
+        var id = (pkgId ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(id))
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            var idx = _allInstalledItems.FindIndex(i =>
+                string.Equals(i.Manager, mgr, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(i.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0)
+            {
+                return;
+            }
+
+            var item = _allInstalledItems[idx];
+            _selectedUpdateKeys.Remove(item.SelectionKey);
+
+            if (normMode == "update")
+            {
+                item.MarkOptimisticallyUpdated();
+            }
+            else if (normMode == "uninstall")
+            {
+                _allInstalledItems.RemoveAt(idx);
+            }
+
+            UpdateInstalledCounters();
+            ApplyFilter();
+            NotifyTrayUpdateStatus(forceDesktopNotify: false);
+        });
     }
 
     private void EnqueueOperation(
@@ -3943,7 +4294,24 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 }
 
                 var current = next;
-                await _taskGate.WaitAsync().ConfigureAwait(false);
+                if (_disposed)
+                {
+                    lock (_queueLock) { _activeQueueKeys.Remove(current.Key); }
+                    try { current.Cts.Dispose(); } catch (ObjectDisposedException) { }
+                    break;
+                }
+
+                try
+                {
+                    await _taskGate.WaitAsync().ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    lock (_queueLock) { _activeQueueKeys.Remove(current.Key); }
+                    try { current.Cts.Dispose(); } catch (ObjectDisposedException) { }
+                    break;
+                }
+
                 Volatile.Write(ref _activeTaskCts, current.Cts);
 
                 try
@@ -3998,18 +4366,18 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     }
                     finally
                     {
-                        Volatile.Write(ref _activeTaskCts, null);
+                        Interlocked.CompareExchange(ref _activeTaskCts, null, current.Cts);
                         lock (_queueLock)
                         {
                             _activeQueueKeys.Remove(current.Key);
                         }
-                        current.Cts.Dispose();
+                        try { current.Cts.Dispose(); } catch (ObjectDisposedException) { }
                         _ = RemoveQueueItemAfterDelayAsync(current.Item, 2000);
                     }
                 }
                 finally
                 {
-                    _taskGate.Release();
+                    try { _taskGate.Release(); } catch (ObjectDisposedException) { }
                 }
 
                 // Refresh between items when nothing else is waiting so status badges update cleanly
@@ -4101,7 +4469,24 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private bool TryBeginTask(out CancellationToken ct)
     {
-        if (!_taskGate.Wait(0))
+        if (_disposed)
+        {
+            ct = CancellationToken.None;
+            return false;
+        }
+
+        bool acquired;
+        try
+        {
+            acquired = _taskGate.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            ct = CancellationToken.None;
+            return false;
+        }
+
+        if (!acquired)
         {
             AppendLog("WARN",
                 "Another task is currently running, wait for it to finish or click Cancel.",
@@ -4123,8 +4508,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private void EndTask()
     {
         var cts = Interlocked.Exchange(ref _activeTaskCts, null);
-        cts?.Dispose();
-        _taskGate.Release();
+        try { cts?.Dispose(); } catch (ObjectDisposedException) { }
+        try { _taskGate.Release(); } catch (ObjectDisposedException) { }
         Dispatcher.UIThread.Post(() =>
         {
             IsBusy = false;
@@ -4208,17 +4593,52 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             var row = new TerminalLogRow(entry, L.Language);
             TerminalLogs.Add(row);
+            TerminalLogRow? removed = null;
             if (TerminalLogs.Count > 400)
             {
+                removed = TerminalLogs[0];
                 TerminalLogs.RemoveAt(0);
             }
-            RebuildFilteredLogs();
+
+            if (removed is not null && FilteredLogs.Count > 0 && ReferenceEquals(FilteredLogs[0], removed))
+            {
+                FilteredLogs.RemoveAt(0);
+            }
+
+            var q = (LogSearchQuery ?? string.Empty).Trim();
+            var lvl = (LogLevelFilter ?? "all").Trim().ToLowerInvariant();
+            if (MatchesLogFilter(row, q, lvl))
+            {
+                FilteredLogs.Add(row);
+            }
+
             OnPropertyChanged(nameof(TerminalLogCount));
             OnPropertyChanged(nameof(TerminalStatusText));
         }
 
         if (Dispatcher.UIThread.CheckAccess()) AddRow();
         else Dispatcher.UIThread.Post(AddRow);
+    }
+
+    private static bool MatchesLogFilter(TerminalLogRow row, string q, string lvl)
+    {
+        var matchLvl = lvl switch
+        {
+            "info" => string.Equals(row.Level, "INFO", StringComparison.OrdinalIgnoreCase),
+            "ok" => row.IsOk,
+            "warn" => row.IsWarn,
+            "error" => row.IsError,
+            "cmd" => row.IsCmd,
+            _ => true,
+        };
+        if (!matchLvl) return false;
+        if (!string.IsNullOrEmpty(q) &&
+            !row.Message.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+            !row.Level.Contains(q, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
     }
 
     private void RebuildFilteredLogs()
@@ -4229,23 +4649,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         FilteredLogs.Clear();
         foreach (var row in TerminalLogs)
         {
-            var matchLvl = lvl switch
+            if (MatchesLogFilter(row, q, lvl))
             {
-                "info" => string.Equals(row.Level, "INFO", StringComparison.OrdinalIgnoreCase),
-                "ok" => row.IsOk,
-                "warn" => row.IsWarn,
-                "error" => row.IsError,
-                "cmd" => row.IsCmd,
-                _ => true,
-            };
-            if (!matchLvl) continue;
-            if (!string.IsNullOrEmpty(q) &&
-                !row.Message.Contains(q, StringComparison.OrdinalIgnoreCase) &&
-                !row.Level.Contains(q, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
+                FilteredLogs.Add(row);
             }
-            FilteredLogs.Add(row);
         }
     }
 
@@ -4378,7 +4785,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSectionRuntimes));
         OnPropertyChanged(nameof(IsSectionTools));
         OnPropertyChanged(nameof(IsSectionApps));
+        OnPropertyChanged(nameof(IsSectionInstalled));
         OnPropertyChanged(nameof(IsSectionUpdates));
+        OnPropertyChanged(nameof(IsSectionInstalledOrUpdates));
+        OnPropertyChanged(nameof(ShowPrimaryUpdateAction));
+        OnPropertyChanged(nameof(ShowClearUpdateSelection));
+        OnPropertyChanged(nameof(InstalledSectionSearchPlaceholder));
         OnPropertyChanged(nameof(IsSectionSearch));
         OnPropertyChanged(nameof(IsSectionPath));
         OnPropertyChanged(nameof(IsSectionLogs));
@@ -4469,6 +4881,48 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try
         {
             if (File.Exists(path)) File.Delete(path);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+
+        var bgCts = Interlocked.Exchange(ref _bgSchedulerCts, null);
+        try { bgCts?.Cancel(); } catch { }
+        try { bgCts?.Dispose(); } catch { }
+
+        // Only signal cancellation on the active task; its owner (ProcessQueueLoopAsync or EndTask) disposes it.
+        var activeCts = Volatile.Read(ref _activeTaskCts);
+        try { activeCts?.Cancel(); } catch { }
+
+        var searchCts = Interlocked.Exchange(ref _searchCts, null);
+        try { searchCts?.Cancel(); } catch { }
+        try { searchCts?.Dispose(); } catch { }
+
+        lock (_queueLock)
+        {
+            while (_pendingQueue.Count > 0)
+            {
+                var work = _pendingQueue.Dequeue();
+                try { work.Cts.Cancel(); } catch { }
+                try { work.Cts.Dispose(); } catch { }
+            }
+            _activeQueueKeys.Clear();
+        }
+
+        // Only dispose _taskGate when idle so an in-flight worker releasing the semaphore cannot hit ObjectDisposedException.
+        try
+        {
+            if (_taskGate.Wait(0))
+            {
+                _taskGate.Dispose();
+            }
         }
         catch { }
     }

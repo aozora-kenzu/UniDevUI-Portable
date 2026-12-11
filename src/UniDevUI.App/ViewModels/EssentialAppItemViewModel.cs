@@ -101,7 +101,7 @@ public sealed partial class EssentialAppItemViewModel : ObservableObject
     private async Task LoadIconAsync()
     {
         var bmp = await AppIconCacheService.Default
-            .GetPackageIconAsync(PackageManagerHubService.ManagerWinget, WingetId, Name, IconUrl)
+            .GetPackageIconAsync(PackageManagerHubService.ManagerWinget, WingetId, Name, IconUrl, allowSystemIcon: Installed)
             .ConfigureAwait(false);
         if (bmp is not null)
         {

@@ -37,7 +37,18 @@ if (-not (Test-Path $exePath)) {
     throw "Expected output executable was not produced: $exePath"
 }
 
-$hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $fs = [System.IO.File]::OpenRead($exePath)
+    try {
+        $hashBytes = $sha.ComputeHash($fs)
+    } finally {
+        $fs.Dispose()
+    }
+} finally {
+    $sha.Dispose()
+}
+$hash = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
 $shaFile = "$exePath.sha256"
 [System.IO.File]::WriteAllText($shaFile, "$hash  UniDevUI.exe`n", (New-Object System.Text.UTF8Encoding($false)))
 

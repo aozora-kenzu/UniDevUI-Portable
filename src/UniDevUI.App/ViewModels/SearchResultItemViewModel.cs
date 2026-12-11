@@ -35,7 +35,8 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
         Func<string, string, string, string, string, Task> onRunActionAsync,
         Func<string, string, string, Task> onPinToEssentialsAsync,
         Func<string, string, string, string, Task> onDetailsAsync,
-        string iconUrl = "")
+        string iconUrl = "",
+        string homepage = "")
     {
         _l = localization;
         _isBusy = isBusy;
@@ -56,6 +57,7 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
         HasUpdate = hasUpdate;
         MatchedBy = matchedBy;
         IconUrl = iconUrl;
+        Homepage = homepage;
         IconMonogram = IconDatabaseService.BuildMonogram(name, id);
 
         var mgrChoices = targetManagers.Count > 0 ? targetManagers : [manager];
@@ -72,6 +74,7 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
     public string Id { get; }
     public string Name { get; }
     public string IconUrl { get; }
+    public string Homepage { get; }
     public string IconMonogram { get; }
 
     [ObservableProperty]
@@ -89,7 +92,7 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
     private async Task LoadIconAsync()
     {
         var bmp = await AppIconCacheService.Default
-            .GetPackageIconAsync(Manager, Id, Name, IconUrl)
+            .GetPackageIconAsync(Manager, Id, Name, IconUrl, homepageUrl: Homepage, allowSystemIcon: Installed)
             .ConfigureAwait(false);
         if (bmp is not null)
         {

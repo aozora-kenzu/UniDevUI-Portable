@@ -46,6 +46,15 @@ public static partial class ConPtyRunner
     [GeneratedRegex(@"^[█▒░\s]*(?:[.,]?\d+(?:[.,]\d*)?(?:\s*(?:B|KB|KiB|MB|MiB|GB|GiB|%|/))?|(?:B|KB|KiB|MB|MiB|GB|GiB|%|/))[█▒░\s]*$", RegexOptions.IgnoreCase)]
     private static partial Regex ProgressFragmentRegex();
 
+    public static string StripAnsi(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+        return AnsiSeqRegex().Replace(text, string.Empty);
+    }
+
     public static List<string> SplitConsoleFrames(string chunk)
     {
         if (string.IsNullOrEmpty(chunk))
@@ -318,10 +327,11 @@ public static partial class ConPtyRunner
                 return -1;
             }, CancellationToken.None);
 
+            var safeOut = new SafeFileHandle(Interlocked.Exchange(ref outRead, 0), ownsHandle: true);
             var readerTask = Task.Run(() =>
             {
-                using var safeOut = new SafeFileHandle(outRead, ownsHandle: true);
-                outRead = 0;
+                using (safeOut)
+                {
                 using var fs = new FileStream(safeOut, FileAccess.Read, 4096, isAsync: false);
                 var state = new WingetStreamState(detailPrefix, knownTotal, log, onProgress);
                 var buf = new byte[4096];
@@ -372,6 +382,7 @@ public static partial class ConPtyRunner
                     {
                         state.HandleLine(frame);
                     }
+                }
                 }
             }, CancellationToken.None);
 

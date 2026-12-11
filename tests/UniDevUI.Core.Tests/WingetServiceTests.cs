@@ -257,4 +257,79 @@ public sealed class WingetServiceTests
         var det = WingetService.ParseWingetShowOutput(errorShow, "Foo.Bar", "winget");
         Assert.False(det.Loaded);
     }
+
+    [Fact]
+    public void IsWindowsBuiltInAppSeparatesInboxWindowsAppsFromUserApps()
+    {
+        Assert.True(WingetService.IsWindowsBuiltInApp("winget", @"MSIX\Microsoft.WindowsCalculator_11.2607.0.0_x64__8wekyb3d8bbwe", "Windows Calculator"));
+        Assert.True(WingetService.IsWindowsBuiltInApp("winget", @"MSIX\MicrosoftWindows.Client.WebExperience_526.28801.60.0_x64__cw5n1h2txyewy", "Windows Web Experience Pack"));
+        Assert.True(WingetService.IsWindowsBuiltInApp("winget", "Microsoft.Edge", "Microsoft Edge"));
+        Assert.True(WingetService.IsWindowsBuiltInApp("winget", "Microsoft.WindowsTerminal", "Windows Terminal"));
+        Assert.True(WingetService.IsWindowsBuiltInApp("winget", "9PCFS5B6T72H", "Paint"));
+        Assert.True(WingetService.IsWindowsBuiltInApp("winget", "9NBLGGH5FV99", "Paint 3D"));
+
+        // Third-party apps starting with "Paint " must remain in User Apps (no false positive)
+        Assert.False(WingetService.IsWindowsBuiltInApp("winget", "Systemax.PaintToolSAI", "Paint Tool SAI"));
+        Assert.False(WingetService.IsWindowsBuiltInApp("winget", "Corel.PaintShopPro", "Paint Shop Pro"));
+
+        Assert.False(WingetService.IsWindowsBuiltInApp("winget", "Microsoft.VisualStudioCode", "Visual Studio Code"));
+        Assert.False(WingetService.IsWindowsBuiltInApp("winget", "Microsoft.PowerShell", "PowerShell 7"));
+        Assert.False(WingetService.IsWindowsBuiltInApp("winget", @"MSIX\MozillaThunderbird.MozillaThunderbirdRelease_162.0.0.0_x64__h5892qc0xkpca", "Mozilla Thunderbird"));
+        Assert.False(WingetService.IsWindowsBuiltInApp("winget", @"ARP\Machine\X64\Mozilla Firefox", "Mozilla Firefox (x64 en-US)"));
+        Assert.False(WingetService.IsWindowsBuiltInApp("npm", "typescript", "typescript"));
+    }
+
+    [Fact]
+    public void SystemIconLocatorParsesDisplayIconSpecsAndResolvesMsixAssets()
+    {
+        var parsedQuoted = SystemIconLocator.ParseDisplayIconSpec("\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\",0");
+        Assert.NotNull(parsedQuoted);
+        Assert.Equal(@"C:\Program Files\Mozilla Firefox\firefox.exe", parsedQuoted!.FilePath);
+        Assert.Equal(0, parsedQuoted.IconIndex);
+        Assert.False(parsedQuoted.IsImageFile);
+
+        var parsedIndexed = SystemIconLocator.ParseDisplayIconSpec(@"C:\Apps\MyApp\app.dll,-101");
+        Assert.NotNull(parsedIndexed);
+        Assert.Equal(@"C:\Apps\MyApp\app.dll", parsedIndexed!.FilePath);
+        Assert.Equal(-101, parsedIndexed.IconIndex);
+
+        // Generic system binaries must be rejected
+        Assert.Null(SystemIconLocator.ParseDisplayIconSpec(@"C:\Windows\System32\msiexec.exe,0"));
+        Assert.Null(SystemIconLocator.ParseDisplayIconSpec(@"C:\Windows\System32\shell32.dll,2"));
+
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-v2-msix-");
+        try
+        {
+            var assetsDir = Path.Combine(tempDir.FullName, "Assets");
+            Directory.CreateDirectory(assetsDir);
+
+            File.WriteAllText(Path.Combine(tempDir.FullName, "AppxManifest.xml"), """
+                <?xml version="1.0" encoding="utf-8"?>
+                <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+                         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">
+                  <Applications>
+                    <Application Id="App">
+                      <uap:VisualElements Square44x44Logo="Assets\Square44x44Logo.png" />
+                    </Application>
+                  </Applications>
+                </Package>
+                """);
+
+            var contrastPath = Path.Combine(assetsDir, "Square44x44Logo.targetsize-48_contrast-black.png");
+            var unplated48 = Path.Combine(assetsDir, "Square44x44Logo.targetsize-48_altform-unplated.png");
+            var scale100 = Path.Combine(assetsDir, "Square44x44Logo.scale-100.png");
+            File.WriteAllBytes(contrastPath, [1, 2, 3]);
+            File.WriteAllBytes(unplated48, [1, 2, 3]);
+            File.WriteAllBytes(scale100, [1, 2, 3]);
+
+            var resolved = SystemIconLocator.ResolveMsixLogoPath(tempDir.FullName);
+            Assert.NotNull(resolved);
+            Assert.Equal(unplated48, resolved!.FilePath);
+            Assert.True(resolved.IsImageFile);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
 }

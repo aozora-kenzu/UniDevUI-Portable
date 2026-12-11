@@ -10,7 +10,80 @@ public sealed class IconDatabaseService
 {
     public const string IconDatabaseUrl =
         "https://github.com/Devolutions/UniGetUI/raw/refs/heads/main/WebBasedData/screenshot-database-v2.json";
-    public const string DefaultTheSvgIconsDir = @"D:\thesvg\public\icons";
+    public const string DefaultTheSvgIconsDir = @"D:\icons\thesvg\public\icons";
+
+    public static readonly string[] IconifyApiHosts =
+    [
+        "https://icons.botsec.dev",
+        "https://api.iconify.design",
+        "https://api.simplesvg.com",
+        "https://api.unisvg.com",
+    ];
+
+    public static readonly string[] IconifyDirectLookupPrefixes =
+    [
+        "thesvg-color",
+        "selfhst",
+        "logos",
+        "devicon",
+        "simple-icons",
+    ];
+
+    public static readonly string[] IconifySearchCategories =
+    [
+        "Logos",
+        "Programming",
+    ];
+
+    private const int ColorfulBrandPrefixCount = 11;
+
+    public static readonly string[] IconifyBrandPrefixes =
+    [
+        // Colorful (palette: true) brand & programming sets
+        "thesvg-color",
+        "selfhst",
+        "logos",
+        "devicon",
+        "skill-icons",
+        "vscode-icons",
+        "material-icon-theme",
+        "catppuccin",
+        "unjs",
+        "gcp",
+        "k8s",
+        // Monochrome (palette: false) brand & programming sets
+        "thesvg",
+        "simple-icons",
+        "cbi",
+        "streamline-logos",
+        "cib",
+        "fa7-brands",
+        "fa6-brands",
+        "bxl",
+        "devicon-plain",
+        "file-icons",
+        "arcticons",
+    ];
+
+    private static readonly HashSet<string> GenericIconTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cli", "app", "apps", "core", "sdk", "tool", "tools", "desktop", "client", "server",
+        "installer", "setup", "portable", "runtime", "x64", "x86", "arm64", "win", "windows",
+        "install", "only", "premium", "pro", "standard", "community", "enterprise", "free",
+        "edition", "lts", "stable", "beta", "nightly", "canary", "insiders", "preview", "esr",
+        "release", "service", "helper", "updater", "maintenance", "driver", "drivers", "control",
+        "audio", "video", "extension", "extensions", "redistributable", "compatibility", "database",
+        "software", "inc", "corp", "llc", "ltd", "foundation", "project", "official", "machine", "user",
+    };
+
+    private static readonly HashSet<string> KnownPublisherTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mozilla", "microsoft", "google", "adobe", "oracle", "intel", "amd", "nvidia", "realtek",
+        "lenovo", "dell", "asus", "acer", "apple", "meta", "amazon", "ibm", "cisco", "autodesk",
+        "corel", "jetbrains", "videolan", "anthropic", "premiumsoft", "emurasoft", "skillbrains",
+        "rarlab", "canonical", "devolutions", "denoland", "lengockhoa", "stirlingtools", "zedindustries",
+        "m2team", "document", "the", "openjs", "golang", "kitware", "rustlang", "astral", "oven",
+    };
 
     private static readonly Dictionary<string, string[]> TheSvgKnownMappings = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -65,14 +138,21 @@ public sealed class IconDatabaseService
         ["psgallery"] = ["powershell"],
         ["microsoft.powershell"] = ["powershell"],
         ["mozilla.firefox"] = ["firefox"],
+        ["mozilla firefox"] = ["firefox"],
         ["firefox"] = ["firefox"],
+        ["firefoxesr"] = ["firefox"],
         ["google.chrome"] = ["google-chrome", "chrome"],
+        ["google chrome"] = ["google-chrome", "chrome"],
         ["chrome"] = ["google-chrome", "chrome"],
         ["brave.brave"] = ["brave"],
+        ["brave browser"] = ["brave"],
         ["brave"] = ["brave"],
         ["microsoft.edge"] = ["microsoft-edge"],
+        ["microsoft edge"] = ["microsoft-edge"],
         ["edge"] = ["microsoft-edge"],
         ["microsoft.visualstudiocode"] = ["visual-studio-code"],
+        ["microsoft visual studio code"] = ["visual-studio-code"],
+        ["visual studio code"] = ["visual-studio-code"],
         ["vscode"] = ["visual-studio-code"],
         ["zedindustries.zed"] = ["zed"],
         ["zed"] = ["zed"],
@@ -84,6 +164,7 @@ public sealed class IconDatabaseService
         ["discord.discord"] = ["discord"],
         ["discord"] = ["discord"],
         ["telegram.telegramdesktop"] = ["telegram"],
+        ["telegram desktop"] = ["telegram"],
         ["telegram"] = ["telegram"],
         ["whatsapp.whatsapp"] = ["whatsapp"],
         ["whatsapp"] = ["whatsapp"],
@@ -99,7 +180,11 @@ public sealed class IconDatabaseService
         ["bitwarden.bitwarden"] = ["bitwarden"],
         ["bitwarden"] = ["bitwarden"],
         ["mozilla.thunderbird"] = ["thunderbird"],
+        ["mozilla thunderbird"] = ["thunderbird"],
+        ["mozillathunderbird"] = ["thunderbird"],
+        ["mozillathunderbirdrelease"] = ["thunderbird"],
         ["thunderbird"] = ["thunderbird"],
+        ["thunderbirdesr"] = ["thunderbird"],
         ["notion.notion"] = ["notion"],
         ["notion"] = ["notion"],
         ["zoom.zoom"] = ["zoom"],
@@ -107,6 +192,7 @@ public sealed class IconDatabaseService
         ["slacktechnologies.slack"] = ["slack"],
         ["slack"] = ["slack"],
         ["google.googledrive"] = ["google-drive"],
+        ["google drive"] = ["google-drive"],
         ["google-drive"] = ["google-drive"],
         ["qbittorrent.qbittorrent"] = ["qbittorrent"],
         ["qbittorrent"] = ["qbittorrent"],
@@ -129,18 +215,16 @@ public sealed class IconDatabaseService
 
     public static IconDatabaseService Default { get; } = new();
 
-    private static HttpClient CreateHttpClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (Icon Database Sync)");
-        return client;
-    }
+    private static HttpClient CreateHttpClient() =>
+        HttpClientFactory.Create(TimeSpan.FromSeconds(20), "UniDevUI/2.0 (Icon Database Sync)");
 
-    public static string DefaultCachePath()
+    public static string DefaultCachePath(string? appBaseDir = null)
     {
-        var dir = Path.GetDirectoryName(SettingsService.SettingsPath())
-                  ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "UniDevUI");
-        return Path.Combine(dir, "icon_database_v2.json");
+        var baseDir = string.IsNullOrWhiteSpace(appBaseDir)
+            ? AppContext.BaseDirectory
+            : appBaseDir;
+        var cleanBase = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return Path.Combine(cleanBase, "data", "icon_database_v2.json");
     }
 
     public int EntryCount
@@ -285,7 +369,7 @@ public sealed class IconDatabaseService
             {
                 Directory.CreateDirectory(dir);
             }
-            var tmp = cachePath + ".tmp";
+            var tmp = $"{cachePath}.tmp.{Guid.NewGuid():N}";
             await File.WriteAllBytesAsync(tmp, body, ct).ConfigureAwait(false);
             File.Move(tmp, cachePath, overwrite: true);
         }
@@ -596,6 +680,680 @@ public sealed class IconDatabaseService
         return string.Empty;
     }
 
+    public static string DefaultPortableSvgDir(string? appBaseDir = null)
+    {
+        var baseDir = string.IsNullOrWhiteSpace(appBaseDir)
+            ? AppContext.BaseDirectory
+            : appBaseDir;
+        var cleanBase = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return Path.Combine(cleanBase, "data", "icons");
+    }
+
+    public static string SanitizeIconCacheSlug(string? rawSlug)
+    {
+        var trimmed = (rawSlug ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(trimmed.Length);
+        var prevDash = false;
+        foreach (var ch in trimmed)
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+            {
+                sb.Append(ch);
+                prevDash = false;
+            }
+            else if ((ch is '-' or '_' or ' ' or '\t') && sb.Length > 0 && !prevDash)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+        }
+        return sb.ToString().Trim('-');
+    }
+
+    public static string BuildIconifySearchUrl(string host, string query, int limit = 32, string? category = null)
+    {
+        var cleanHost = (host ?? string.Empty).Trim().TrimEnd('/');
+        var cleanQuery = (query ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(cleanHost) || string.IsNullOrEmpty(cleanQuery))
+        {
+            return string.Empty;
+        }
+        var url = $"{cleanHost}/search?query={Uri.EscapeDataString(cleanQuery)}&limit={Math.Clamp(limit, 1, 64)}";
+        var cleanCategory = (category ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(cleanCategory))
+        {
+            url += $"&category={Uri.EscapeDataString(cleanCategory)}";
+        }
+        return url;
+    }
+
+    public static string BuildIconifyBatchJsonUrl(string host, string prefix, IReadOnlyList<string> iconNames)
+    {
+        var cleanHost = (host ?? string.Empty).Trim().TrimEnd('/');
+        var cleanPrefix = SanitizeIconCacheSlug(prefix);
+        if (string.IsNullOrEmpty(cleanHost) || string.IsNullOrEmpty(cleanPrefix) || iconNames.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var sanitized = new List<string>(iconNames.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in iconNames)
+        {
+            var cleanName = SanitizeIconCacheSlug(name);
+            if (!string.IsNullOrEmpty(cleanName) && seen.Add(cleanName))
+            {
+                sanitized.Add(cleanName);
+            }
+        }
+        if (sanitized.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return $"{cleanHost}/{cleanPrefix}.json?icons={Uri.EscapeDataString(string.Join(',', sanitized))}";
+    }
+
+    public static List<string> BuildIconifyDirectLookupNames(IReadOnlyList<string> querySlugs, int maxNames = 14)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new List<string>(Math.Min(maxNames, 16));
+
+        void Add(string? raw)
+        {
+            if (names.Count >= maxNames) return;
+            var s = SanitizeIconCacheSlug(raw);
+            if (!string.IsNullOrEmpty(s) && seen.Add(s))
+            {
+                names.Add(s);
+            }
+        }
+
+        // Exact candidates first so exact slug matches take precedence over suffix variants.
+        var baseLimit = Math.Min(querySlugs.Count, 5);
+        for (var i = 0; i < baseLimit; i++)
+        {
+            Add(querySlugs[i]);
+        }
+
+        string[] suffixes = ["-color", "-icon", "-original", "-plain", "-ai"];
+        var variantBaseLimit = Math.Min(querySlugs.Count, 2);
+        for (var i = 0; i < variantBaseLimit; i++)
+        {
+            var baseSlug = SanitizeIconCacheSlug(querySlugs[i]);
+            if (string.IsNullOrEmpty(baseSlug)) continue;
+            foreach (var sfx in suffixes)
+            {
+                Add(baseSlug + sfx);
+            }
+        }
+
+        return names;
+    }
+
+    public static string? TrySelectMatchFromBatchJson(string? batchJson, IReadOnlyList<string> orderedNames)
+    {
+        if (string.IsNullOrWhiteSpace(batchJson) || orderedNames.Count == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(batchJson);
+            var root = doc.RootElement;
+            var hasIcons = root.TryGetProperty("icons", out var iconsProp) && iconsProp.ValueKind == JsonValueKind.Object;
+            var hasAliases = root.TryGetProperty("aliases", out var aliasesProp) && aliasesProp.ValueKind == JsonValueKind.Object;
+            if (!hasIcons && !hasAliases)
+            {
+                return null;
+            }
+
+            foreach (var candidate in orderedNames)
+            {
+                var clean = SanitizeIconCacheSlug(candidate);
+                if (string.IsNullOrEmpty(clean)) continue;
+
+                if (hasIcons && iconsProp.TryGetProperty(clean, out _))
+                {
+                    return clean;
+                }
+                if (hasAliases && aliasesProp.TryGetProperty(clean, out _))
+                {
+                    return clean;
+                }
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static readonly string[] FaviconBlockedDomains =
+    [
+        "github.com",
+        "githubusercontent.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "codeberg.org",
+        "sourceforge.net",
+        "npmjs.com",
+        "npmjs.org",
+        "pypi.org",
+        "crates.io",
+        "docs.rs",
+        "nuget.org",
+        "powershellgallery.com",
+        "chocolatey.org",
+        "scoop.sh",
+        "winget.run",
+        "winstall.app",
+    ];
+
+    public static string BuildGoogleFaviconUrl(string? homepageUrl, int size = 64)
+    {
+        var cleanUrl = SanitizeHttpUrl(homepageUrl);
+        if (string.IsNullOrEmpty(cleanUrl))
+        {
+            return string.Empty;
+        }
+
+        if (!Uri.TryCreate(cleanUrl, UriKind.Absolute, out var uri) ||
+            string.IsNullOrWhiteSpace(uri.Host))
+        {
+            return string.Empty;
+        }
+
+        var host = uri.Host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (host.StartsWith("www.", StringComparison.Ordinal))
+        {
+            host = host[4..];
+        }
+
+        if (string.IsNullOrEmpty(host) ||
+            !host.Contains('.') ||
+            host.Equals("localhost", StringComparison.Ordinal) ||
+            System.Net.IPAddress.TryParse(host, out _))
+        {
+            return string.Empty;
+        }
+
+        foreach (var blocked in FaviconBlockedDomains)
+        {
+            if (host.Equals(blocked, StringComparison.Ordinal) ||
+                host.EndsWith("." + blocked, StringComparison.Ordinal))
+            {
+                return string.Empty;
+            }
+        }
+
+        var clampedSize = Math.Clamp(size, 32, 128);
+        return $"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(host)}&sz={clampedSize}";
+    }
+
+    public static string BuildIconifySvgUrl(string host, string prefix, string iconName)
+    {
+        var cleanHost = (host ?? string.Empty).Trim().TrimEnd('/');
+        var cleanPrefix = SanitizeIconCacheSlug(prefix);
+        var cleanName = SanitizeIconCacheSlug(iconName);
+        if (string.IsNullOrEmpty(cleanHost) || string.IsNullOrEmpty(cleanPrefix) || string.IsNullOrEmpty(cleanName))
+        {
+            return string.Empty;
+        }
+        return $"{cleanHost}/{cleanPrefix}/{cleanName}.svg";
+    }
+
+    /// <summary>
+    /// Builds an ordered list of concise search/matching slugs for Iconify API lookup,
+    /// prioritizing publisher-free product names and stripped display names before full package IDs.
+    /// </summary>
+    public static List<string> ResolveIconifyQueryCandidates(string? manager, string? id, string? name)
+    {
+        var rawId = (id ?? string.Empty).Trim();
+        var rawName = (name ?? string.Empty).Trim();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<string>();
+
+        void AddCandidate(string? raw)
+        {
+            var s = SanitizeIconCacheSlug(raw);
+            if (string.IsNullOrEmpty(s) || s.Length < 2)
+            {
+                return;
+            }
+            if (s.EndsWith("-browser", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[..^"-browser".Length].Trim('-');
+            }
+            if (string.IsNullOrEmpty(s) || s.Length < 2 || s.Contains("-browser", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            if (IsVersionOrNumericOnly(s) || GenericIconTokens.Contains(s))
+            {
+                return;
+            }
+            if (seen.Add(s))
+            {
+                candidates.Add(s);
+            }
+        }
+
+        void AddKnownMapping(string? key)
+        {
+            var t = (key ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(t) && TheSvgKnownMappings.TryGetValue(t, out var mapped))
+            {
+                foreach (var m in mapped)
+                {
+                    AddCandidate(m);
+                }
+            }
+        }
+
+        // 1. Explicit curated mappings first
+        AddKnownMapping(rawId);
+        AddKnownMapping(rawName);
+
+        // Normalize ARP\, MSIX\, LOCAL\ and skip opaque MS Store IDs (e.g. 9NZVDKPMR9RD) or GUIDs
+        var effectiveId = NormalizePackageIdForIconLookup(rawId);
+
+        // 2. Publisher-free product name from normalized package ID (e.g. "DenoLand.Deno" -> "deno", "@opencode/cli" -> "opencode")
+        if (!string.IsNullOrEmpty(effectiveId))
+        {
+            AddKnownMapping(effectiveId);
+
+            if (effectiveId.StartsWith('@') && effectiveId.Contains('/'))
+            {
+                var slash = effectiveId.IndexOf('/');
+                var scope = effectiveId[1..slash].Trim();
+                var pkg = effectiveId[(slash + 1)..].Trim();
+                AddKnownMapping(pkg);
+                AddKnownMapping(scope);
+                AddCandidate(pkg);
+                AddCandidate(scope);
+                AddCandidate($"{scope}-{pkg}");
+            }
+            else if (effectiveId.Contains('/'))
+            {
+                var slash = effectiveId.LastIndexOf('/');
+                var tail = effectiveId[(slash + 1)..].Trim();
+                AddKnownMapping(tail);
+                AddCandidate(StripTrailingVersionTokens(tail));
+            }
+            else if (effectiveId.Contains('.'))
+            {
+                var parts = effectiveId.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parts.Length >= 2)
+                {
+                    // Drop publisher prefix (parts[0]) and trailing numeric version / locale segments (e.g. ".4", ".3.13", ".en-US")
+                    var nonVerTail = parts.Skip(1)
+                        .Where(p => !IsVersionOrNumericOnly(p) && !IsLocaleSegment(p))
+                        .ToArray();
+                    if (nonVerTail.Length > 0)
+                    {
+                        var joinedTail = string.Join('-', nonVerTail);
+                        AddKnownMapping(joinedTail);
+                        var camelSplitTail = SplitCamelCase(joinedTail);
+                        AddKnownMapping(camelSplitTail);
+                        AddCandidate(camelSplitTail);
+                        AddCandidate(joinedTail);
+
+                        // Also try stripping trailing generic channel words from MSIX/Winget names (e.g. MozillaThunderbirdRelease -> thunderbird)
+                        var strippedTail = StripTrailingGenericChannelSuffix(joinedTail);
+                        if (!string.Equals(strippedTail, joinedTail, StringComparison.OrdinalIgnoreCase))
+                        {
+                            AddKnownMapping(strippedTail);
+                            AddCandidate(SplitCamelCase(strippedTail));
+                            AddCandidate(strippedTail);
+                        }
+
+                        if (nonVerTail.Length > 1)
+                        {
+                            AddKnownMapping(nonVerTail[0]);
+                            AddCandidate(SplitCamelCase(nonVerTail[0]));
+                            AddCandidate(nonVerTail[0]);
+                            AddKnownMapping(nonVerTail[^1]);
+                            AddCandidate(SplitCamelCase(nonVerTail[^1]));
+                            AddCandidate(nonVerTail[^1]);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var cleanId = StripTrailingVersionTokens(effectiveId);
+                AddKnownMapping(cleanId);
+                AddCandidate(cleanId);
+                AddCandidate(SplitCamelCase(cleanId));
+            }
+        }
+
+        // 3. Clean display name without parentheticals or version numbers (e.g. "Mozilla Firefox (x64 en-US)" -> "firefox", "Laragon 6.0.0" -> "laragon")
+        if (!string.IsNullOrEmpty(rawName))
+        {
+            var cleaned = rawName.Replace("++", "plusplus", StringComparison.Ordinal);
+            var paren = cleaned.IndexOf('(');
+            if (paren > 1)
+            {
+                cleaned = cleaned[..paren].Trim();
+            }
+            if (cleaned.EndsWith(" Browser", StringComparison.OrdinalIgnoreCase))
+            {
+                cleaned = cleaned[..^" Browser".Length].Trim();
+            }
+
+            var withoutVer = StripTrailingVersionTokens(cleaned);
+            AddKnownMapping(withoutVer);
+            AddCandidate(withoutVer);
+
+            // Extract significant individual tokens for multi-word names, skipping publisher prefixes
+            // so "Mozilla Firefox" yields "firefox" (not "mozilla") and "Mozilla Thunderbird ESR" yields "thunderbird".
+            var tokens = withoutVer.Split([' ', '-', '_', '.'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (tokens.Length >= 2)
+            {
+                var publisherNorm = effectiveId.Contains('.')
+                    ? SanitizeIconCacheSlug(effectiveId[..effectiveId.IndexOf('.')])
+                    : string.Empty;
+
+                var productTokens = tokens
+                    .Select(SanitizeIconCacheSlug)
+                    .Where(t => t.Length >= 3 &&
+                                !IsVersionOrNumericOnly(t) &&
+                                !GenericIconTokens.Contains(t) &&
+                                !KnownPublisherTokens.Contains(t) &&
+                                !string.Equals(t, publisherNorm, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (productTokens.Count >= 2)
+                {
+                    var joinedProduct = string.Join('-', productTokens);
+                    AddKnownMapping(joinedProduct);
+                    AddCandidate(joinedProduct);
+                }
+                foreach (var token in productTokens)
+                {
+                    AddKnownMapping(token);
+                    AddCandidate(token);
+                }
+            }
+        }
+
+        // 4. Append remaining standard thesvg slugs as final fallback (skipping raw ARP/MSIX/GUID/Store IDs)
+        foreach (var s in ResolveTheSvgSlugCandidates(manager, effectiveId, rawName))
+        {
+            if (!KnownPublisherTokens.Contains(s))
+            {
+                AddCandidate(s);
+            }
+        }
+
+        return candidates;
+    }
+
+    internal static string NormalizePackageIdForIconLookup(string? rawId)
+    {
+        var id = (rawId ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(id))
+        {
+            return string.Empty;
+        }
+
+        if (id.StartsWith(@"ARP\", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith(@"LOCAL\", StringComparison.OrdinalIgnoreCase))
+        {
+            var lastSlash = id.LastIndexOf('\\');
+            var tail = lastSlash >= 0 && lastSlash + 1 < id.Length ? id[(lastSlash + 1)..].Trim() : string.Empty;
+            if (string.IsNullOrEmpty(tail) || LooksLikeGuidOrOpaqueId(tail))
+            {
+                return string.Empty;
+            }
+            return tail;
+        }
+
+        if (id.StartsWith(@"MSIX\", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = id[5..].Trim();
+            var underscore = rest.IndexOf('_');
+            if (underscore > 0)
+            {
+                rest = rest[..underscore].Trim();
+            }
+            return LooksLikeGuidOrOpaqueId(rest) ? string.Empty : rest;
+        }
+
+        if (LooksLikeGuidOrOpaqueId(id))
+        {
+            return string.Empty;
+        }
+
+        return id;
+    }
+
+    private static bool LooksLikeGuidOrOpaqueId(string value)
+    {
+        var v = value.Trim();
+        if (string.IsNullOrEmpty(v)) return true;
+
+        // Registry GUIDs such as {2BA535F4-FEF9-45E1-9FF6-66C4E0F629FF} or {98A4...}_is1 or 32-hex hashes
+        if (v.StartsWith('{') || v.Contains("}_", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        if (Guid.TryParse(v, out _))
+        {
+            return true;
+        }
+
+        // 32+ char hex hash (e.g. Chrome/Edge PWA ARP IDs)
+        if (v.Length >= 24 && v.All(ch => (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') || ch == '-'))
+        {
+            return true;
+        }
+
+        // Microsoft Store 12-char opaque product IDs (e.g. 9NZVDKPMR9RD, 9MX7TGVGQFCL, XP89DCGQ3K6VLD)
+        if (v.Length is >= 10 and <= 16 &&
+            !v.Contains('.') && !v.Contains('-') && !v.Contains(' ') &&
+            (v.StartsWith('9') || v.StartsWith("XP", StringComparison.OrdinalIgnoreCase)) &&
+            v.All(ch => (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) &&
+            v.Any(char.IsDigit) && v.Any(char.IsLetter))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsLocaleSegment(string part)
+    {
+        var p = part.Trim();
+        if (p.Length == 2 && p.All(char.IsLetter)) return true;
+        if (p.Length == 5 && p[2] == '-' && char.IsLetter(p[0]) && char.IsLetter(p[1]) && char.IsLetter(p[3]) && char.IsLetter(p[4])) return true;
+        return false;
+    }
+
+    private static string StripTrailingGenericChannelSuffix(string value)
+    {
+        string[] suffixes = ["Release", "Beta", "Nightly", "ESR", "Desktop", "App", "Client"];
+        var cur = value;
+        foreach (var sfx in suffixes)
+        {
+            if (cur.Length > sfx.Length + 2 && cur.EndsWith(sfx, StringComparison.OrdinalIgnoreCase))
+            {
+                cur = cur[..^sfx.Length].TrimEnd('-', '_');
+            }
+        }
+        return cur;
+    }
+
+    private static bool IsVersionOrNumericOnly(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return true;
+        var hasDigit = false;
+        foreach (var ch in s)
+        {
+            if (char.IsDigit(ch))
+            {
+                hasDigit = true;
+            }
+            else if (ch is not ('.' or '-' or 'v' or 'V' or '+'))
+            {
+                return false;
+            }
+        }
+        return hasDigit;
+    }
+
+    private static string StripTrailingVersionTokens(string raw)
+    {
+        var tokens = raw.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        while (tokens.Count > 1 && (IsVersionOrNumericOnly(tokens[^1]) || GenericIconTokens.Contains(tokens[^1])))
+        {
+            tokens.RemoveAt(tokens.Count - 1);
+        }
+        return string.Join(' ', tokens);
+    }
+
+    internal static string SplitCamelCase(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var sb = new StringBuilder(raw.Length + 4);
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var ch = raw[i];
+            if (i > 0 && char.IsUpper(ch))
+            {
+                var prev = raw[i - 1];
+                var nextIsLower = i + 1 < raw.Length && char.IsLower(raw[i + 1]);
+                if (char.IsLower(prev) || char.IsDigit(prev) || (char.IsUpper(prev) && nextIsLower))
+                {
+                    sb.Append('-');
+                }
+            }
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
+    public static (string Prefix, string Name)? TrySelectBestIconifyMatch(string? searchJson, IReadOnlyList<string> candidateSlugs)
+    {
+        if (string.IsNullOrWhiteSpace(searchJson) || candidateSlugs.Count == 0)
+        {
+            return null;
+        }
+
+        var slugSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in candidateSlugs)
+        {
+            var clean = SanitizeIconCacheSlug(s);
+            if (!string.IsNullOrEmpty(clean))
+            {
+                slugSet.Add(clean);
+            }
+        }
+        if (slugSet.Count == 0)
+        {
+            return null;
+        }
+
+        string[] rank1Suffixes = ["-icon", "-original", "-color", "-plain", "-logo", "-ai"];
+        string[] rank2Suffixes = ["-dark", "-light", "-wordmark", "-app", "-desktop", "-symbol"];
+
+        try
+        {
+            using var doc = JsonDocument.Parse(searchJson);
+            if (!doc.RootElement.TryGetProperty("icons", out var iconsProp) ||
+                iconsProp.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            (string Prefix, string Name)? best = null;
+            var bestScore = int.MaxValue;
+
+            foreach (var item in iconsProp.EnumerateArray())
+            {
+                var full = item.GetString();
+                if (string.IsNullOrWhiteSpace(full)) continue;
+
+                var colon = full.IndexOf(':');
+                if (colon <= 0 || colon + 1 >= full.Length) continue;
+
+                var prefix = full[..colon].Trim().ToLowerInvariant();
+                var name = full[(colon + 1)..].Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(name) || name.Contains("-browser", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var prefixRank = Array.FindIndex(IconifyBrandPrefixes, p => string.Equals(p, prefix, StringComparison.OrdinalIgnoreCase));
+                var isColorfulBrand = prefixRank >= 0 && prefixRank < ColorfulBrandPrefixCount;
+                var effectivePrefixRank = prefixRank >= 0 ? prefixRank : 50;
+                var palettePenalty = isColorfulBrand ? 0 : 120;
+
+                int matchRank = -1;
+                if (slugSet.Contains(name))
+                {
+                    matchRank = 0;
+                }
+                else
+                {
+                    foreach (var sfx in rank1Suffixes)
+                    {
+                        if (name.EndsWith(sfx, StringComparison.Ordinal) && slugSet.Contains(name[..^sfx.Length]))
+                        {
+                            matchRank = 1;
+                            break;
+                        }
+                    }
+
+                    if (matchRank < 0 && name.StartsWith("file-type-", StringComparison.Ordinal) && slugSet.Contains(name["file-type-".Length..]))
+                    {
+                        matchRank = 1;
+                    }
+
+                    if (matchRank < 0)
+                    {
+                        foreach (var sfx in rank2Suffixes)
+                        {
+                            if (name.EndsWith(sfx, StringComparison.Ordinal) && slugSet.Contains(name[..^sfx.Length]))
+                            {
+                                matchRank = 2;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (matchRank < 0)
+                {
+                    continue;
+                }
+
+                var score = palettePenalty + (matchRank * 50) + effectivePrefixRank;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = (prefix, name);
+                }
+            }
+
+            return best;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static string BuildMonogram(string? name, string? id)
     {
         var source = !string.IsNullOrWhiteSpace(name)
@@ -665,9 +1423,55 @@ public sealed class IconDatabaseService
         @"<mask\b[^>]*mask-type\s*[:=][^>]*alpha[^>]*>[\s\S]*?</mask>",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex SvgRootTagRegex = new(
+        @"<svg\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SvgViewBoxRegex = new(
+        @"\bviewBox\s*=\s*[""']\s*[-+]?\d*\.?\d+[\s,]+[-+]?\d*\.?\d+[\s,]+(?<w>\d*\.?\d+)[\s,]+(?<h>\d*\.?\d+)\s*[""']",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SvgRelativeDimRegex = new(
+        @"\b(?<attr>width|height)\s*=\s*(?<q>[""'])\s*[-+]?\d*\.?\d+\s*(?:em|rem|ex|%)\s*\k<q>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Replaces relative root SVG dimensions (such as Iconify's width="1em" height="1em")
+    /// with explicit numeric viewBox dimensions so Svg.Skia renders the icon crisply without needing ?height= on the API URL.
+    /// </summary>
+    public static string NormalizeSvgDimensionsForSkia(string? svgXml)
+    {
+        if (string.IsNullOrWhiteSpace(svgXml))
+        {
+            return svgXml ?? string.Empty;
+        }
+
+        return SvgRootTagRegex.Replace(svgXml, rootMatch =>
+        {
+            var tag = rootMatch.Value;
+            if (!SvgRelativeDimRegex.IsMatch(tag))
+            {
+                return tag;
+            }
+
+            var vb = SvgViewBoxRegex.Match(tag);
+            var vbW = vb.Success ? vb.Groups["w"].Value : "24";
+            var vbH = vb.Success ? vb.Groups["h"].Value : "24";
+
+            return SvgRelativeDimRegex.Replace(tag, dimMatch =>
+            {
+                var attr = dimMatch.Groups["attr"].Value;
+                var q = dimMatch.Groups["q"].Value;
+                var replacement = attr.Equals("width", StringComparison.OrdinalIgnoreCase) ? vbW : vbH;
+                return $"{attr}={q}{replacement}{q}";
+            });
+        }, 1);
+    }
+
     /// <summary>
     /// Ensures monochrome black / dark-only / currentColor SVGs remain clearly legible on the Zed dark theme
-    /// while leaving colorful multi-tone icons completely untouched, and normalizes Figma alpha masks for Skia.
+    /// while leaving colorful multi-tone icons completely untouched, normalizes relative em dimensions,
+    /// and normalizes Figma alpha masks for Skia.
     /// </summary>
     public static string NormalizeSvgForDarkTheme(string? svgXml)
     {
@@ -676,7 +1480,8 @@ public sealed class IconDatabaseService
             return svgXml ?? string.Empty;
         }
 
-        var updated = Regex.Replace(svgXml, "currentColor", "#E6EAF0", RegexOptions.IgnoreCase);
+        var updated = NormalizeSvgDimensionsForSkia(svgXml);
+        updated = Regex.Replace(updated, "currentColor", "#E6EAF0", RegexOptions.IgnoreCase);
 
         var paintValues = new List<string>();
         foreach (Match m in SvgPaintAttrRegex.Matches(updated))
@@ -686,6 +1491,12 @@ public sealed class IconDatabaseService
         foreach (Match m in SvgPaintStyleRegex.Matches(updated))
         {
             paintValues.Add(m.Groups["val"].Value.Trim());
+        }
+
+        var hasGradientOrUrlPaint = paintValues.Any(v => v.StartsWith("url(", StringComparison.OrdinalIgnoreCase));
+        if (hasGradientOrUrlPaint)
+        {
+            return NormalizeAlphaMasksForSkia(updated);
         }
 
         var concrete = paintValues

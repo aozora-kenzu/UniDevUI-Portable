@@ -47,7 +47,8 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
         Func<string, string, string, string, Task> onDetailsAsync,
         string iconUrl = "",
         bool isSelectedForUpdate = false,
-        Action? onUpdateSelectionChanged = null)
+        Action? onUpdateSelectionChanged = null,
+        bool isWindowsBuiltIn = false)
     {
         _l = localization;
         _isBusy = isBusy;
@@ -77,6 +78,7 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
         AllowUpdate = canUpdate;
         AllowUninstall = canUninstall;
         PinnedCurated = pinnedCurated;
+        IsWindowsBuiltIn = isWindowsBuiltIn;
         IconUrl = iconUrl;
         IconMonogram = IconDatabaseService.BuildMonogram(name, id);
         _ = LoadIconAsync();
@@ -96,6 +98,9 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
     [ObservableProperty]
     private bool _isSelectedForUpdate;
 
+    [ObservableProperty]
+    private bool _showSelectionCheckbox;
+
     partial void OnIsSelectedForUpdateChanged(bool value) => _onUpdateSelectionChanged?.Invoke();
 
     public bool HasIconBitmap => IconBitmap is not null;
@@ -110,18 +115,18 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
     private async Task LoadIconAsync()
     {
         var bmp = await AppIconCacheService.Default
-            .GetPackageIconAsync(Manager, Id, Name, IconUrl)
+            .GetPackageIconAsync(Manager, Id, Name, IconUrl, allowSystemIcon: true)
             .ConfigureAwait(false);
         if (bmp is not null)
         {
             Dispatcher.UIThread.Post(() => IconBitmap = bmp);
         }
     }
-    public string InstalledVer { get; }
-    public string AvailableVer { get; }
+    public string InstalledVer { get; private set; }
+    public string AvailableVer { get; private set; }
     public string Source { get; }
     public string Description { get; }
-    public bool HasUpdate { get; }
+    public bool HasUpdate { get; private set; }
     public bool Ignored { get; }
     public string SkippedVersion { get; }
     public string PauseUntil { get; }
@@ -131,6 +136,9 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
     public bool AllowUpdate { get; }
     public bool AllowUninstall { get; }
     public bool PinnedCurated { get; }
+    public bool IsWindowsBuiltIn { get; }
+    public bool IsUserInstalledApp => !IsWindowsBuiltIn;
+    public string AppOriginBadgeText => IsWindowsBuiltIn ? _l.BadgeWindowsBuiltIn : _l.BadgeUserApp;
 
     public bool IsNotIgnored => !Ignored;
     public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
@@ -186,6 +194,31 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanModifyIgnore));
     }
 
+    public void MarkOptimisticallyUpdated()
+    {
+        if (!string.IsNullOrWhiteSpace(AvailableVer))
+        {
+            InstalledVer = AvailableVer;
+        }
+        AvailableVer = string.Empty;
+        HasUpdate = false;
+        IsSelectedForUpdate = false;
+
+        OnPropertyChanged(nameof(InstalledVer));
+        OnPropertyChanged(nameof(AvailableVer));
+        OnPropertyChanged(nameof(HasUpdate));
+        OnPropertyChanged(nameof(VersionSummaryText));
+        OnPropertyChanged(nameof(InstalledColText));
+        OnPropertyChanged(nameof(AvailableColText));
+        OnPropertyChanged(nameof(StatusDotAmber));
+        OnPropertyChanged(nameof(StatusDotGreen));
+        OnPropertyChanged(nameof(SkipButtonText));
+        OnPropertyChanged(nameof(ShowUpdateBtn));
+        OnPropertyChanged(nameof(ShowSkipBtn));
+        OnPropertyChanged(nameof(ShowPauseBtn));
+        OnPropertyChanged(nameof(CanSelectForUpdate));
+    }
+
     public void RefreshLocalization()
     {
         OnPropertyChanged(nameof(VersionSummaryText));
@@ -200,6 +233,7 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
         OnPropertyChanged(nameof(UninstallButtonText));
         OnPropertyChanged(nameof(DetailsButtonText));
         OnPropertyChanged(nameof(CuratedBadgeText));
+        OnPropertyChanged(nameof(AppOriginBadgeText));
     }
 
     [RelayCommand]

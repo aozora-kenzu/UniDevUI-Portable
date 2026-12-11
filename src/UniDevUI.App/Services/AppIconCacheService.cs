@@ -4,6 +4,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using SkiaSharp;
 using Svg.Skia;
+using UniDevUI.Core.Models;
 using UniDevUI.Core.Services;
 
 namespace UniDevUI.App.Services;
@@ -11,120 +12,211 @@ namespace UniDevUI.App.Services;
 public sealed class AppIconCacheService
 {
     private const int MaxIconBytes = 1024 * 1024;
+    private const int MaxMemCacheEntries = 512;
     private static readonly HttpClient Http = CreateHttpClient();
 
     private readonly ConcurrentDictionary<string, Bitmap?> _memCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<Bitmap?>> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _fetchGate = new(6, 6);
+    private readonly SemaphoreSlim _iconifyGate = new(6, 6);
+    private readonly Lazy<Bitmap?> _defaultAppIcon = new(() => TryLoadBundledSvgAsset("_default-app"));
     private readonly string _cacheDir;
+    private readonly string _svgCacheDir;
+    private volatile SystemIconCatalog _systemIconCatalog = SystemIconCatalog.Empty;
+    private long _iconifyRateLimitedUntilTicks;
 
     public static AppIconCacheService Default { get; } = new();
 
-    public AppIconCacheService(string? cacheDir = null)
+    /// <summary>
+    /// Returns the bundled fluent-color:apps-48 fallback icon used when no package-specific icon is available.
+    /// </summary>
+    public Bitmap? GetDefaultAppIcon() => _defaultAppIcon.Value;
+
+    /// <summary>
+    /// Refreshes the installed Windows system icon index (Registry DisplayIcon / InstallLocation / MSIX AppxManifest).
+    /// </summary>
+    public void UpdateSystemIconCatalog(IReadOnlyList<RegistryAppEntry> regApps)
     {
-        if (!string.IsNullOrWhiteSpace(cacheDir))
-        {
-            _cacheDir = cacheDir;
-        }
-        else
-        {
-            var appDataDir = Path.GetDirectoryName(SettingsService.SettingsPath())
-                             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "UniDevUI");
-            _cacheDir = Path.Combine(appDataDir, "icon_cache");
-        }
+        _systemIconCatalog = new SystemIconCatalog(regApps);
+        InvalidatePackageCache();
     }
 
-    private static HttpClient CreateHttpClient()
+    public AppIconCacheService(string? cacheDir = null, string? svgCacheDir = null)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (App Icon Cache)");
-        return client;
+        var appBaseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var portableDataDir = Path.Combine(appBaseDir, "data");
+
+        _cacheDir = !string.IsNullOrWhiteSpace(cacheDir)
+            ? cacheDir
+            : Path.Combine(portableDataDir, "icon_cache");
+
+        _svgCacheDir = !string.IsNullOrWhiteSpace(svgCacheDir)
+            ? svgCacheDir
+            : IconDatabaseService.DefaultPortableSvgDir(appBaseDir);
+    }
+
+    private static HttpClient CreateHttpClient() =>
+        HttpClientFactory.Create(TimeSpan.FromSeconds(8), "UniDevUI/2.0 (App Icon Cache)");
+
+    private void SetCacheEntry(string key, Bitmap? value)
+    {
+        if (_memCache.Count >= MaxMemCacheEntries && !_memCache.ContainsKey(key))
+        {
+            var removed = 0;
+            foreach (var kv in _memCache)
+            {
+                if (kv.Value is null && _memCache.TryRemove(kv.Key, out _))
+                {
+                    if (++removed >= 128) break;
+                }
+            }
+            if (_memCache.Count >= MaxMemCacheEntries)
+            {
+                foreach (var kv in _memCache)
+                {
+                    if (_memCache.TryRemove(kv.Key, out _))
+                    {
+                        if (++removed >= 128) break;
+                    }
+                }
+            }
+        }
+        _memCache[key] = value;
+    }
+
+    /// <summary>
+    /// Clears cached package-to-bitmap mappings (e.g. after UniGetUI icon database finishes syncing)
+    /// while preserving decoded URL/file/asset bitmaps.
+    /// </summary>
+    public void InvalidatePackageCache()
+    {
+        foreach (var key in _memCache.Keys)
+        {
+            if (key.StartsWith("pkg:", StringComparison.OrdinalIgnoreCase))
+            {
+                _memCache.TryRemove(key, out _);
+            }
+        }
     }
 
     /// <summary>
     /// Resolves an application/runtime/tool icon across:
-    /// 1. Bundled Avalonia resource icons (Assets/Icons/&lt;slug&gt;.svg)
-    /// 2. Local D:\thesvg icon repository (dark.svg / default.svg, excluding *-browser)
-    /// 3. UniGetUI Icon Database URL (explicit URL or IconDatabaseService.Default.Lookup)
+    /// 1. Bundled Avalonia resource icons (Assets/Icons/&lt;slug&gt;.svg — consistent vector brand icons across Winget/ARP/MSIX/Store)
+    /// 2. Windows System Icon (Registry DisplayIcon / InstallLocation .exe / MSIX AppxManifest logo — for installed Windows apps)
+    /// 3. Portable cached SVGs in &lt;appDir&gt;\data\icons\&lt;slug&gt;.svg
+    /// 4. Iconify API (icons.botsec.dev primary + public mirrors, saved to &lt;appDir&gt;\data\icons\&lt;slug&gt;.svg)
+    /// 5. UniGetUI Icon Database URL (Devolutions/UniGetUI fallback, cached in &lt;appDir&gt;\data\icon_cache\)
+    /// 6. Google Favicon Grabber (real non-blocklisted Homepage domain only, rejecting 16x16 default globe)
+    /// 7. Default fallback icon (bundled fluent-color:apps-48)
     /// </summary>
     public async Task<Bitmap?> GetPackageIconAsync(
         string? manager,
         string? id,
         string? name,
         string? explicitUrl = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? homepageUrl = null,
+        bool allowSystemIcon = false)
     {
-        var pkgKey = $"pkg:{(manager ?? string.Empty).Trim().ToLowerInvariant()}:{(id ?? string.Empty).Trim().ToLowerInvariant()}:{(name ?? string.Empty).Trim().ToLowerInvariant()}";
+        var normMgr = (manager ?? string.Empty).Trim().ToLowerInvariant();
+        var pkgKey = $"pkg:{normMgr}:{(id ?? string.Empty).Trim().ToLowerInvariant()}:{(name ?? string.Empty).Trim().ToLowerInvariant()}:sys{(allowSystemIcon ? 1 : 0)}";
         if (_memCache.TryGetValue(pkgKey, out var cachedPkg) && cachedPkg is not null)
         {
             return cachedPkg;
         }
 
-        // 1. Bundled Assets/Icons/<slug>.svg
+        var querySlugs = IconDatabaseService.ResolveIconifyQueryCandidates(manager, id, name);
         var slugs = IconDatabaseService.ResolveTheSvgSlugCandidates(manager, id, name);
-        foreach (var slug in slugs)
+
+        // 1. Curated bundled Assets/Icons/<slug>.svg first so all ID formats (Winget, ARP, MSIX, MS Store)
+        // stay consistent and are never hijacked by cached generic/publisher SVGs.
+        foreach (var slug in querySlugs.Concat(slugs).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var assetKey = $"asset:{slug}";
             if (_memCache.TryGetValue(assetKey, out var cachedAsset))
             {
                 if (cachedAsset is not null)
                 {
-                    _memCache[pkgKey] = cachedAsset;
+                    SetCacheEntry(pkgKey, cachedAsset);
                     return cachedAsset;
                 }
                 continue;
             }
 
             var bmp = TryLoadBundledSvgAsset(slug);
-            _memCache[assetKey] = bmp;
+            SetCacheEntry(assetKey, bmp);
             if (bmp is not null)
             {
-                _memCache[pkgKey] = bmp;
+                SetCacheEntry(pkgKey, bmp);
                 return bmp;
             }
         }
 
-        // 2. Local D:\thesvg\public\icons repository
-        var localSvgPath = await Task.Run(
-            () => IconDatabaseService.FindTheSvgIconPath(IconDatabaseService.DefaultTheSvgIconsDir, manager, id, name),
-            ct).ConfigureAwait(false);
-
-        if (!string.IsNullOrEmpty(localSvgPath))
+        // 2. Windows System Icon (DisplayIcon / InstallLocation .exe / MSIX AppxManifest) for installed Windows apps
+        if (allowSystemIcon &&
+            string.Equals(PackageManagerHubService.NormalizeManager(manager), PackageManagerHubService.ManagerWinget, StringComparison.OrdinalIgnoreCase))
         {
-            var fileKey = $"file:{localSvgPath}";
+            var sysBmp = await TryLoadSystemIconAsync(id, name, ct).ConfigureAwait(false);
+            if (sysBmp is not null)
+            {
+                SetCacheEntry(pkgKey, sysBmp);
+                return sysBmp;
+            }
+        }
+
+        // 3. Portable disk SVG cache: <appDir>\data\icons\<slug>.svg
+        foreach (var slug in querySlugs)
+        {
+            var safeSlug = IconDatabaseService.SanitizeIconCacheSlug(slug);
+            if (string.IsNullOrEmpty(safeSlug)) continue;
+
+            var localPath = Path.Combine(_svgCacheDir, $"{safeSlug}.svg");
+            if (!File.Exists(localPath)) continue;
+
+            var fileKey = $"svgdisk:{safeSlug}";
             if (_memCache.TryGetValue(fileKey, out var cachedFile))
             {
                 if (cachedFile is not null)
                 {
-                    _memCache[pkgKey] = cachedFile;
+                    SetCacheEntry(pkgKey, cachedFile);
                     return cachedFile;
                 }
+                continue;
             }
-            else
-            {
-                var fileBmp = await Task.Run(() =>
-                {
-                    try
-                    {
-                        var bytes = File.ReadAllBytes(localSvgPath);
-                        return TryDecodeBitmap(bytes);
-                    }
-                    catch
-                    {
-                        return null;
-                    }
-                }, ct).ConfigureAwait(false);
 
-                _memCache[fileKey] = fileBmp;
-                if (fileBmp is not null)
+            var diskBmp = await Task.Run(() =>
+            {
+                try
                 {
-                    _memCache[pkgKey] = fileBmp;
-                    return fileBmp;
+                    var bytes = File.ReadAllBytes(localPath);
+                    return TryDecodeBitmap(bytes);
                 }
+                catch
+                {
+                    return null;
+                }
+            }, ct).ConfigureAwait(false);
+
+            SetCacheEntry(fileKey, diskBmp);
+            if (diskBmp is not null)
+            {
+                SetCacheEntry(pkgKey, diskBmp);
+                return diskBmp;
             }
         }
 
-        // 3. UniGetUI Icon Database URL (remote PNG / ICO / SVG with disk cache)
+        // 4. Primary online source: Iconify API (icons.botsec.dev + mirrors) -> saved to <appDir>\data\icons\<slug>.svg
+        if (querySlugs.Count > 0)
+        {
+            var iconifyBmp = await FetchIconifyFallbackAsync(querySlugs, ct).ConfigureAwait(false);
+            if (iconifyBmp is not null)
+            {
+                SetCacheEntry(pkgKey, iconifyBmp);
+                return iconifyBmp;
+            }
+        }
+
+        // 5. Fallback online source: Devolutions/UniGetUI Icon Database URL (remote PNG / ICO / SVG with portable disk cache)
         var targetUrl = !string.IsNullOrWhiteSpace(explicitUrl)
             ? explicitUrl
             : IconDatabaseService.Default.Lookup(manager, id, name).Icon;
@@ -134,15 +226,314 @@ public sealed class AppIconCacheService
             var remoteBmp = await GetBitmapAsync(targetUrl, ct).ConfigureAwait(false);
             if (remoteBmp is not null)
             {
-                _memCache[pkgKey] = remoteBmp;
+                SetCacheEntry(pkgKey, remoteBmp);
                 return remoteBmp;
             }
         }
 
+        // 6. Google Favicon Grabber fallback (real package Homepage URL only, non-blocklisted domain, rejects 16x16 globe)
+        var faviconUrl = IconDatabaseService.BuildGoogleFaviconUrl(homepageUrl, size: 64);
+        if (!string.IsNullOrEmpty(faviconUrl))
+        {
+            var faviconBmp = await GetBitmapAsync(faviconUrl, ct, rejectSmallGlobe: true).ConfigureAwait(false);
+            if (faviconBmp is not null)
+            {
+                SetCacheEntry(pkgKey, faviconBmp);
+                return faviconBmp;
+            }
+        }
+
+        // 7. Default fallback icon (bundled fluent-color:apps-48) when no specific icon exists.
+        return GetDefaultAppIcon();
+    }
+
+    private async Task<Bitmap?> TryLoadSystemIconAsync(string? id, string? name, CancellationToken ct)
+    {
+        var catalog = _systemIconCatalog;
+        if (ReferenceEquals(catalog, SystemIconCatalog.Empty))
+        {
+            return null;
+        }
+
+        var iconRef = await Task.Run(() => catalog.TryLocate(id, name), ct).ConfigureAwait(false);
+        if (iconRef is null)
+        {
+            return null;
+        }
+
+        var sysKey = $"sysicon:{iconRef.FilePath.ToLowerInvariant()}|{iconRef.IconIndex}";
+        if (_memCache.TryGetValue(sysKey, out var cached))
+        {
+            return cached;
+        }
+
+        var extracted = await Task.Run(
+            () => WindowsSystemIconExtractor.TryExtractBitmap(iconRef, TryDecodeBitmap),
+            ct).ConfigureAwait(false);
+
+        SetCacheEntry(sysKey, extracted);
+        return extracted;
+    }
+
+    private Task<Bitmap?> FetchIconifyFallbackAsync(IReadOnlyList<string> querySlugs, CancellationToken ct)
+    {
+        var primarySlug = IconDatabaseService.SanitizeIconCacheSlug(querySlugs[0]);
+        if (string.IsNullOrEmpty(primarySlug))
+        {
+            return Task.FromResult<Bitmap?>(null);
+        }
+
+        var iconifyKey = $"iconify:{primarySlug}";
+        if (_memCache.TryGetValue(iconifyKey, out var cached))
+        {
+            return Task.FromResult(cached);
+        }
+
+        var sharedTask = _inFlight.GetOrAdd(iconifyKey, _ => FetchIconifyAndSaveSvgAsync(primarySlug, querySlugs));
+        return ct.CanBeCanceled ? sharedTask.WaitAsync(ct) : sharedTask;
+    }
+
+    private async Task<Bitmap?> FetchIconifyAndSaveSvgAsync(string primarySlug, IReadOnlyList<string> querySlugs)
+    {
+        var iconifyKey = $"iconify:{primarySlug}";
+        try
+        {
+            if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+            {
+                return null;
+            }
+
+            await _iconifyGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_memCache.TryGetValue(iconifyKey, out var cached))
+                {
+                    return cached;
+                }
+                if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+                {
+                    return null;
+                }
+
+                (string Prefix, string Name)? match = null;
+                var anySearchSucceeded = false;
+
+                // Pass 1: Fast direct batch lookup across primary brand sets (/{prefix}.json?icons=...)
+                var directNames = IconDatabaseService.BuildIconifyDirectLookupNames(querySlugs);
+                if (directNames.Count > 0)
+                {
+                    foreach (var prefix in IconDatabaseService.IconifyDirectLookupPrefixes)
+                    {
+                        if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+                        {
+                            return null;
+                        }
+
+                        var batchJson = await TryGetIconifyTextWithFailoverAsync(
+                            host => IconDatabaseService.BuildIconifyBatchJsonUrl(host, prefix, directNames)).ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(batchJson))
+                        {
+                            continue;
+                        }
+
+                        anySearchSucceeded = true;
+                        var matchedName = IconDatabaseService.TrySelectMatchFromBatchJson(batchJson, directNames);
+                        if (!string.IsNullOrEmpty(matchedName))
+                        {
+                            match = (prefix, matchedName);
+                            break;
+                        }
+                    }
+                }
+
+                // Pass 2: Search category=Logos, then category=Programming, then unfiltered fallback
+                // across up to 3 concise query candidates so brand icons are not crowded out by UI icon packs.
+                if (match is null)
+                {
+                    string?[] searchPasses = [.. IconDatabaseService.IconifySearchCategories, null];
+
+                    foreach (var category in searchPasses)
+                    {
+                        var maxQueries = category is null
+                            ? Math.Min(querySlugs.Count, 2)
+                            : Math.Min(querySlugs.Count, 3);
+
+                        for (var i = 0; i < maxQueries; i++)
+                        {
+                            if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+                            {
+                                return null;
+                            }
+
+                            var query = querySlugs[i];
+                            var searchJson = await TryGetIconifyTextWithFailoverAsync(
+                                host => IconDatabaseService.BuildIconifySearchUrl(host, query, limit: 32, category: category)).ConfigureAwait(false);
+                            if (string.IsNullOrWhiteSpace(searchJson))
+                            {
+                                continue;
+                            }
+
+                            anySearchSucceeded = true;
+                            match = IconDatabaseService.TrySelectBestIconifyMatch(searchJson, querySlugs);
+                            if (match is not null)
+                            {
+                                break;
+                            }
+                        }
+
+                        if (match is not null)
+                        {
+                            break;
+                        }
+                    }
+                }
+
+                if (match is null)
+                {
+                    if (anySearchSucceeded)
+                    {
+                        // Confirmed no match in Iconify brand sets for these candidates.
+                        SetCacheEntry(iconifyKey, null);
+                    }
+                    return null;
+                }
+
+                var svgBytes = await TryGetIconifyBytesWithFailoverAsync(
+                    host => IconDatabaseService.BuildIconifySvgUrl(host, match.Value.Prefix, match.Value.Name)).ConfigureAwait(false);
+                if (svgBytes is null || svgBytes.Length == 0 || svgBytes.Length > MaxIconBytes || !LooksLikeSvg(svgBytes))
+                {
+                    return null;
+                }
+
+                var bmp = TryDecodeSvgBytes(svgBytes);
+                if (bmp is not null)
+                {
+                    // Prefer saving under the matched candidate slug when available so CamelCase IDs
+                    // and display names share the same <appDir>\data\icons\<slug>.svg cache file.
+                    var matchedClean = IconDatabaseService.SanitizeIconCacheSlug(match.Value.Name);
+                    var saveSlug = !string.IsNullOrEmpty(matchedClean) &&
+                                   querySlugs.Any(q => string.Equals(IconDatabaseService.SanitizeIconCacheSlug(q), matchedClean, StringComparison.OrdinalIgnoreCase))
+                        ? matchedClean
+                        : primarySlug;
+
+                    try
+                    {
+                        Directory.CreateDirectory(_svgCacheDir);
+                        var targetSvgPath = Path.Combine(_svgCacheDir, $"{saveSlug}.svg");
+                        var tmpPath = $"{targetSvgPath}.tmp.{Guid.NewGuid():N}";
+                        await File.WriteAllBytesAsync(tmpPath, svgBytes).ConfigureAwait(false);
+                        File.Move(tmpPath, targetSvgPath, overwrite: true);
+                    }
+                    catch
+                    {
+                        // Non-fatal if portable /data/icons directory is read-only.
+                    }
+
+                    SetCacheEntry($"svgdisk:{saveSlug}", bmp);
+                    SetCacheEntry($"svgdisk:{primarySlug}", bmp);
+                    SetCacheEntry(iconifyKey, bmp);
+                }
+
+                return bmp;
+            }
+            finally
+            {
+                _iconifyGate.Release();
+            }
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _inFlight.TryRemove(iconifyKey, out _);
+        }
+    }
+
+    private async Task<string?> TryGetIconifyTextWithFailoverAsync(Func<string, string> urlBuilder)
+    {
+        var hitRateLimit = false;
+        foreach (var host in IconDatabaseService.IconifyApiHosts)
+        {
+            var url = urlBuilder(host);
+            if (string.IsNullOrEmpty(url)) continue;
+
+            try
+            {
+                using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                }
+                if ((int)resp.StatusCode == 429)
+                {
+                    hitRateLimit = true;
+                    continue;
+                }
+                if ((int)resp.StatusCode >= 500)
+                {
+                    continue;
+                }
+                return null;
+            }
+            catch
+            {
+                // Try next Iconify mirror on transient network failure.
+            }
+        }
+
+        if (hitRateLimit)
+        {
+            Volatile.Write(ref _iconifyRateLimitedUntilTicks, DateTime.UtcNow.AddSeconds(60).Ticks);
+        }
         return null;
     }
 
-    public Task<Bitmap?> GetBitmapAsync(string? rawUrl, CancellationToken ct = default)
+    private async Task<byte[]?> TryGetIconifyBytesWithFailoverAsync(Func<string, string> urlBuilder)
+    {
+        var hitRateLimit = false;
+        foreach (var host in IconDatabaseService.IconifyApiHosts)
+        {
+            var url = urlBuilder(host);
+            if (string.IsNullOrEmpty(url)) continue;
+
+            try
+            {
+                using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    if (resp.Content.Headers.ContentLength is > MaxIconBytes)
+                    {
+                        return null;
+                    }
+                    return await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                }
+                if ((int)resp.StatusCode == 429)
+                {
+                    hitRateLimit = true;
+                    continue;
+                }
+                if ((int)resp.StatusCode >= 500)
+                {
+                    continue;
+                }
+                return null;
+            }
+            catch
+            {
+                // Try next Iconify mirror on transient network failure.
+            }
+        }
+
+        if (hitRateLimit)
+        {
+            Volatile.Write(ref _iconifyRateLimitedUntilTicks, DateTime.UtcNow.AddSeconds(60).Ticks);
+        }
+        return null;
+    }
+
+    public Task<Bitmap?> GetBitmapAsync(string? rawUrl, CancellationToken ct = default, bool rejectSmallGlobe = false)
     {
         var clean = NormalizeBitmapUrl(rawUrl);
         if (string.IsNullOrEmpty(clean))
@@ -155,10 +546,12 @@ public sealed class AppIconCacheService
             return Task.FromResult(cached);
         }
 
-        return _inFlight.GetOrAdd(clean, url => FetchAndCacheAsync(url, ct));
+        // Shared in-flight request runs independently of a single caller's cancellation token.
+        var sharedTask = _inFlight.GetOrAdd(clean, url => FetchAndCacheAsync(url, rejectSmallGlobe));
+        return ct.CanBeCanceled ? sharedTask.WaitAsync(ct) : sharedTask;
     }
 
-    private async Task<Bitmap?> FetchAndCacheAsync(string url, CancellationToken ct)
+    private async Task<Bitmap?> FetchAndCacheAsync(string url, bool rejectSmallGlobe)
     {
         try
         {
@@ -169,11 +562,17 @@ public sealed class AppIconCacheService
             {
                 try
                 {
-                    var diskBytes = await File.ReadAllBytesAsync(diskPath, ct).ConfigureAwait(false);
+                    var diskBytes = await File.ReadAllBytesAsync(diskPath).ConfigureAwait(false);
                     var bmpFromDisk = TryDecodeBitmap(diskBytes);
                     if (bmpFromDisk is not null)
                     {
-                        _memCache[url] = bmpFromDisk;
+                        if (rejectSmallGlobe && IsSmallFaviconPlaceholder(bmpFromDisk))
+                        {
+                            bmpFromDisk.Dispose();
+                            SetCacheEntry(url, null);
+                            return null;
+                        }
+                        SetCacheEntry(url, bmpFromDisk);
                         return bmpFromDisk;
                     }
                 }
@@ -183,7 +582,7 @@ public sealed class AppIconCacheService
                 }
             }
 
-            await _fetchGate.WaitAsync(ct).ConfigureAwait(false);
+            await _fetchGate.WaitAsync().ConfigureAwait(false);
             try
             {
                 if (_memCache.TryGetValue(url, out var cached))
@@ -191,41 +590,53 @@ public sealed class AppIconCacheService
                     return cached;
                 }
 
-                using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    _memCache[url] = null;
+                    // Cache permanent 4xx (not 429/408) as negative; allow transient 5xx/429 to retry later.
+                    var code = (int)resp.StatusCode;
+                    if (code is >= 400 and < 500 && code is not (408 or 429))
+                    {
+                        SetCacheEntry(url, null);
+                    }
                     return null;
                 }
 
                 var mediaType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
                 if (mediaType.Contains("html", StringComparison.OrdinalIgnoreCase))
                 {
-                    _memCache[url] = null;
+                    SetCacheEntry(url, null);
                     return null;
                 }
 
                 if (resp.Content.Headers.ContentLength is > MaxIconBytes)
                 {
-                    _memCache[url] = null;
+                    SetCacheEntry(url, null);
                     return null;
                 }
 
-                var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                 if (bytes.Length == 0 || bytes.Length > MaxIconBytes)
                 {
-                    _memCache[url] = null;
+                    SetCacheEntry(url, null);
                     return null;
                 }
 
                 var bmp = TryDecodeBitmap(bytes);
+                if (bmp is not null && rejectSmallGlobe && IsSmallFaviconPlaceholder(bmp))
+                {
+                    bmp.Dispose();
+                    SetCacheEntry(url, null);
+                    return null;
+                }
+
                 if (bmp is not null && !string.IsNullOrEmpty(diskPath))
                 {
                     try
                     {
                         Directory.CreateDirectory(_cacheDir);
-                        var tmpPath = diskPath + ".tmp";
-                        await File.WriteAllBytesAsync(tmpPath, bytes, ct).ConfigureAwait(false);
+                        var tmpPath = $"{diskPath}.tmp.{Guid.NewGuid():N}";
+                        await File.WriteAllBytesAsync(tmpPath, bytes).ConfigureAwait(false);
                         File.Move(tmpPath, diskPath, overwrite: true);
                     }
                     catch
@@ -234,7 +645,7 @@ public sealed class AppIconCacheService
                     }
                 }
 
-                _memCache[url] = bmp;
+                SetCacheEntry(url, bmp);
                 return bmp;
             }
             finally
@@ -244,7 +655,7 @@ public sealed class AppIconCacheService
         }
         catch
         {
-            _memCache.TryAdd(url, null);
+            // Do not permanently negative-cache transient network/timeout errors.
             return null;
         }
         finally
@@ -252,6 +663,10 @@ public sealed class AppIconCacheService
             _inFlight.TryRemove(url, out _);
         }
     }
+
+    // Google S2 Favicon API returns HTTP 200 with a 16x16 generic globe PNG when no favicon exists for a domain.
+    private static bool IsSmallFaviconPlaceholder(Bitmap bmp) =>
+        bmp.PixelSize.Width <= 16 && bmp.PixelSize.Height <= 16;
 
     private static Bitmap? TryLoadBundledSvgAsset(string slug)
     {
@@ -315,7 +730,7 @@ public sealed class AppIconCacheService
             var normalizedBytes = Encoding.UTF8.GetBytes(normalizedText);
 
             using var ms = new MemoryStream(normalizedBytes, writable: false);
-            var svg = new SKSvg();
+            using var svg = new SKSvg();
             svg.Load(ms);
             var pic = svg.Picture;
             if (pic is null)

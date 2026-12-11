@@ -44,12 +44,8 @@ public static partial class PackageManagerHubService
 
     private static readonly HttpClient Http = CreateHttpClient();
 
-    private static HttpClient CreateHttpClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (Package Manager Hub)");
-        return client;
-    }
+    private static HttpClient CreateHttpClient() =>
+        HttpClientFactory.Create(TimeSpan.FromSeconds(12), "UniDevUI/2.0 (Package Manager Hub)");
 
     [GeneratedRegex(@"<[^>]+>")]
     private static partial Regex HtmlTagRegex();
@@ -234,7 +230,7 @@ public static partial class PackageManagerHubService
 
         var envs = new ManagerEnv[SupportedManagers.Length];
         var perMgr = new List<PackageEntry>[SupportedManagers.Length];
-        using var sem = new SemaphoreSlim(3);
+        using var sem = new SemaphoreSlim(6);
 
         var tasks = Enumerable.Range(0, SupportedManagers.Length).Select(async idx =>
         {
@@ -778,17 +774,23 @@ public static partial class PackageManagerHubService
             var fields = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length < 2) continue;
 
+            var id = fields[0].Trim();
+            if (IsScoopStatusMessageLine(trimmed, id))
+            {
+                continue;
+            }
+
             var src = fields.Length >= 3 ? fields[2] : string.Empty;
             var desc = fields.Length >= 4 ? "Binaries: " + string.Join(' ', fields.Skip(3)) : string.Empty;
             outList.Add(new PackageEntry
             {
                 Manager = ManagerScoop,
-                Id = fields[0],
-                Name = FormatDisplayName(fields[0], string.Empty),
+                Id = id,
+                Name = FormatDisplayName(id, string.Empty),
                 Version = fields[1],
                 Source = src,
                 Description = desc,
-                IconUrl = IconDatabaseService.Default.Lookup(ManagerScoop, fields[0], fields[0]).Icon,
+                IconUrl = IconDatabaseService.Default.Lookup(ManagerScoop, id, id).Icon,
             });
             if (outList.Count >= 30) break;
         }
@@ -823,7 +825,21 @@ public static partial class PackageManagerHubService
             if (fields.Length < 2) continue;
 
             var id = fields[0].Trim();
-            var ver = fields[1].Trim().Trim('(', ')');
+            if (IsScoopStatusMessageLine(trimmed, id))
+            {
+                continue;
+            }
+
+            var rawVerToken = fields[1].Trim();
+            var isParenVer = rawVerToken.StartsWith('(') && rawVerToken.EndsWith(')');
+            // scoop-search.exe emits package lines under a '<bucket>' bucket header with parenthesized versions like "git (2.47.0)".
+            // Ignore top-level diagnostic / warning lines that appear outside any bucket and have non-version tokens.
+            if (string.IsNullOrEmpty(currentBucket) && !isParenVer)
+            {
+                continue;
+            }
+
+            var ver = rawVerToken.Trim('(', ')');
             if (string.IsNullOrEmpty(id) || string.Equals(id, "Name", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(ver))
             {
                 continue;
@@ -850,6 +866,23 @@ public static partial class PackageManagerHubService
             if (outList.Count >= 35) break;
         }
         return outList;
+    }
+
+    private static bool IsScoopStatusMessageLine(string trimmedLine, string firstToken)
+    {
+        var token = firstToken.TrimEnd(':');
+        if (token.Equals("WARN", StringComparison.OrdinalIgnoreCase) ||
+            token.Equals("WARNING", StringComparison.OrdinalIgnoreCase) ||
+            token.Equals("ERROR", StringComparison.OrdinalIgnoreCase) ||
+            token.Equals("INFO", StringComparison.OrdinalIgnoreCase) ||
+            token.Equals("DEBUG", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return trimmedLine.Contains("No matches found", StringComparison.OrdinalIgnoreCase) ||
+               trimmedLine.StartsWith("Results from ", StringComparison.OrdinalIgnoreCase) ||
+               trimmedLine.StartsWith("Checking ", StringComparison.OrdinalIgnoreCase);
     }
 
     public static List<PackageEntry> ParseChocoPipeList(string? raw)
@@ -1242,7 +1275,8 @@ public static partial class PackageManagerHubService
             fastCts.CancelAfter(TimeSpan.FromSeconds(15));
             var (exitFast, outFast) = await RunCaptureAsync(fastExe, [q], envPath, fastCts.Token).ConfigureAwait(false);
             var fastRows = ParseScoopSearchFast(outFast);
-            if (fastRows.Count > 0)
+            if (fastRows.Count > 0 ||
+                (exitFast == 0 && (string.IsNullOrWhiteSpace(outFast) || outFast.Contains("No matches found", StringComparison.OrdinalIgnoreCase))))
             {
                 return fastRows;
             }

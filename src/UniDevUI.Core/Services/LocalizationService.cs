@@ -35,7 +35,8 @@ public sealed class LocalizationService : ObservableObject
     public string BtnEssentials => "essentials.conf";
     public string BtnReload => Pick("Reload", "Muat Ulang");
     public string BtnOpenFolder => Pick("Open Folder", "Buka Folder");
-    public string BtnCheckLts => Pick("Check LTS", "Cek LTS");
+    public string BtnCheckUpdate => Pick("Check Update", "Cek Update");
+    public string BtnCheckLts => BtnCheckUpdate;
     public string BtnSyncDefaults => Pick("Sync Defaults", "Sinkron Bawaan");
     public string BtnChangeFolder => Pick("Change", "Ubah");
     public string TipChangeOutputFolder => Pick("Change Output Path folder", "Ubah folder Output Path");
@@ -98,9 +99,16 @@ public sealed class LocalizationService : ObservableObject
 
     public string InstalledHeaderTitle => Pick("Installed Apps & Updates", "Aplikasi Terpasang & Update");
     public string InstalledHeaderSubtitle => Pick("Unified Winget + Scoop, Chocolatey, npm, pnpm, Bun, uv, pip, Cargo, .NET & PSGallery", "Gabungan Winget + Scoop, Chocolatey, npm, pnpm, Bun, uv, pip, Cargo, .NET & PSGallery");
+    public string InstalledAppsHeaderTitle => Pick("Installed Applications", "Aplikasi Terpasang");
+    public string InstalledAppsHeaderSubtitle => Pick("Separated into user-installed software and Windows built-in apps", "Dipisahkan antara aplikasi yang dipasang pengguna dan aplikasi bawaan Windows");
     public string TabUpdatesOnly => Pick("Updates", "Pembaruan");
     public string TabAllInstalled => Pick("All Installed", "Semua Terpasang");
+    public string TabUserApps => Pick("User Apps", "Aplikasi Pengguna");
+    public string TabWindowsBuiltIn => Pick("Windows Built-in", "Bawaan Windows");
     public string TabIgnoredPinned => Pick("Ignored", "Diabaikan");
+    public string BadgeUserApp => Pick("User App", "Aplikasi Pengguna");
+    public string BadgeWindowsBuiltIn => Pick("Windows Built-in", "Bawaan Windows");
+    public string SearchInstalledPlaceholder => Pick("Filter installed apps...", "Cari aplikasi terpasang...");
     public string BtnUpdateAll => Pick("Update All", "Perbarui Semua");
     public string BtnSkipVersion => Pick("Skip v", "Lewati v");
     public string BtnPause7d => Pick("Pause 7d", "Jeda 7h");
@@ -185,11 +193,16 @@ public sealed class LocalizationService : ObservableObject
     public string LabelWinActive => Pick("Windows Active:", "Aktif di Windows:");
     public string LabelLatest => Pick("Latest:", "Terbaru:");
     public string LabelInstalled => Pick("Installed", "Terpasang");
+    public string LabelBuildToolsVersion => Pick("Build Tools Version", "Versi Build Tools");
+    public string BuildToolsRecommendedNote => Pick(
+        "Installs C++ VCTools workload + recommended components only.",
+        "Hanya memasang workload C++ VCTools + komponen rekomendasi.");
 
     public string RailDashboard => Pick("Home", "Beranda");
     public string RailRuntimes => Pick("Runtimes", "Runtimes");
     public string RailTools => Pick("CLI & Mgr", "CLI & Mgr");
     public string RailWinApps => Pick("Win Apps", "Win Apps");
+    public string RailInstalled => Pick("Installed", "Terpasang");
     public string RailUpdates => Pick("Updates", "Update");
     public string RailSearch => Pick("Search", "Cari");
     public string RailPath => Pick("PATH", "PATH");
@@ -236,7 +249,7 @@ public sealed class LocalizationService : ObservableObject
     public string OpenGitHubBtn => Pick("Open GitHub", "Buka GitHub");
     public string ContactTelegramBtn => Pick("Contact Telegram", "Hubungi Telegram");
     public string TrayShowApp => Pick("Show UniDevUI", "Tampilkan UniDevUI");
-    public string TrayCheckLts => Pick("Check LTS Updates", "Cek Update LTS");
+    public string TrayCheckLts => Pick("Check Updates", "Cek Update");
     public string TrayRefreshCatalog => Pick("Refresh Catalog", "Muat Ulang Katalog");
     public string TrayQuitApp => Pick("Quit UniDevUI", "Keluar UniDevUI");
 

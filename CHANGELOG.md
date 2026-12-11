@@ -5,6 +5,40 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-11
+
+Stability, Resource Safety & Build Automation
+
+### Added
+
+- Added root `build.bat` wrapper script to run Release unit tests and publish the portable single-file executable via `scripts/publish.ps1` (supports `--self-contained`, `--fd` / `--framework-dependent`, and `--no-test`).
+- Added a dedicated **Installed** navigation section in the activity rail that separates installed software into **User Apps**, **Windows Built-in**, and **All Installed**, keeping **Updates** focused on available updates and ignored entries.
+- Added a **Visual Studio Build Tools** version selector dropdown in the Inspector supporting **2026 (v18)** (`Microsoft.VisualStudio.BuildTools`) and **2022 (v17)** (`Microsoft.VisualStudio.2022.BuildTools`) side-by-side detection, installing only the `VCTools` workload + recommended components (`--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`).
+- Added portable `.zip` archive (`UniDevUI-<tag>-win-x64.zip`), unified `SHA256SUMS.txt`, tag-vs-`.csproj` version verification, and `--self-test` smoke check to `.github/workflows/release.yml`.
+- Added `HttpClientFactory` backed by `SocketsHttpHandler` (`PooledConnectionLifetime = 10 min`) across all long-lived service HTTP clients to prevent stale DNS in tray-resident sessions.
+
+### Changed
+
+- Resolved `MainWindowViewModel.AppVersion` dynamically from assembly informational version metadata so `<Version>` in `UniDevUI.App.csproj` is the single source of truth.
+- Renamed **Check LTS** to **Check Update** and split update checks by page: **Runtimes** checks portable runtime LTS/stable releases (`packages.conf`), **CLI & Mgr** checks CLI/SDK/package manager versions, and **Home** / System Tray check both in parallel.
+- Optimized terminal log streaming to update `FilteredLogs` incrementally in O(1) and coalesced terminal auto-scroll without forcing `UpdateLayout()` per line.
+- Parallelized `winget list` alongside the 10-manager catalog scan (with concurrency raised from 3 to 6 in `PackageManagerHubService`) for significantly faster catalog refreshes.
+- Updated icon resolution order to prioritize curated bundled SVGs (`Assets/Icons/*.svg`), Windows system icons for installed apps (`DisplayIcon` / `InstallLocation` / MSIX `AppxManifest.xml`), portable SVG caches (`<appDir>\data\icons\`), `icons.botsec.dev` (primary online + Iconify mirrors), `Devolutions/UniGetUI` (fallback with portable `<appDir>\data\icon_database_v2.json` cache), Google Favicon Grabber (real non-blocklisted `Homepage` domains only, rejecting 16×16 globe placeholders), and bundled `fluent-color:apps-48` default fallback.
+- Added `.gitattributes` to enforce consistent LF/CRLF line endings across C#, XAML, scripts, and Windows batch files.
+- Updated `.gitignore` to ignore root-level `*.zip` build artifacts.
+
+### Fixed
+
+- Fixed Scoop search parsers (`ParseScoopSearch` and `ParseScoopSearchFast`) emitting fake `WARN` / `vNo` entries when `scoop-search` outputs `WARN No matches found.`.
+- Fixed CLI progress output written to `stderr` (such as `go: downloading ...`, Cargo compilation, Git cloning, and `npm notice`) displaying as red `[STDERR]` error rows; `stderr` lines are now classified into neutral `[STDOUT]`, amber `[WARN]`, or red `[ERROR]` based on actual severity.
+- Fixed package icon ID normalization for Windows Registry (`ARP\`), `MSIX\`, `{GUID}`, and Microsoft Store (`9...`) IDs so publisher tokens (`mozilla`, `microsoft`) no longer hijack product icons such as Firefox and Thunderbird, and prevented `winget show` error noise in the Inspector for unmanaged `ARP\`/`MSIX\` entries.
+- Fixed update selection checkboxes appearing in the **Installed** view without update action buttons, tightened `"paint"` matching in `IsWindowsBuiltInApp` to prevent false positives on third-party apps, and aligned CamelCase icon cache slugs.
+- Fixed updated or uninstalled packages remaining visible in the **Updates** tab until the entire queue and full catalog scan finished by applying immediate optimistic UI state updates across all package managers.
+- Fixed potential Win32 handle double-close in `ConPtyRunner` by transferring `outRead` ownership atomically via `Interlocked.Exchange`.
+- Fixed temporary update directory and staged `.new` binary cleanup on error paths in `AppUpdaterService`, and switched disk cache writes to unique `.tmp.<guid>` staging files.
+- Fixed native `SKSvg` disposal, shared in-flight cancellation propagation, transient negative caching, unbounded memory cache growth, and unnecessary local `D:\thesvg` disk probes in `AppIconCacheService`.
+- Implemented `IDisposable` on `MainWindowViewModel` (with race-safe queue/semaphore shutdown handling) and detached `MainWindow` event handlers to cleanly release background schedulers, cancellation tokens, and semaphores on application exit.
+
 ## [2.0.2] - 2026-12-07
 
 Security Hardening, Atomic Storage & Reliability

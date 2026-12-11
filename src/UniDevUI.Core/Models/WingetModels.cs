@@ -24,7 +24,10 @@ public sealed class WingetTableRow
 public sealed record RegistryAppEntry(
     string DisplayName,
     string DisplayVersion,
-    string Publisher);
+    string Publisher,
+    string SubKeyName = "",
+    string DisplayIcon = "",
+    string InstallLocation = "");
 
 public sealed record InstallMatch(
     bool Installed,

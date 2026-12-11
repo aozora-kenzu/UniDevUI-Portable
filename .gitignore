@@ -13,3 +13,4 @@ app_update_cache.json
 dist/
 icon_cache/
 data/
+/*.zip

@@ -84,6 +84,235 @@ public static class WingetService
         "updater",
     ];
 
+    private static readonly string[] UserMicrosoftIdPrefixes =
+    [
+        "microsoft.visualstudiocode",
+        "microsoft.visualstudio",
+        "microsoft.powershell",
+        "microsoft.dotnet",
+        "microsoft.powertoys",
+        "microsoft.office",
+        "microsoft.sqlserver",
+        "microsoft.azure",
+        "microsoft.openjdk",
+        "microsoft.sysinternals",
+        "microsoft.git",
+        "microsoft.vcredist",
+        "microsoft.windowssdk",
+        "microsoft.windows.sdk",
+        "microsoft.teams",
+        "microsoft.bingwallpaper",
+        "microsoft.devhome",
+        "microsoft.edit",
+        "microsoft.wingetcreate",
+        "microsoft.msixpackagingtool",
+    ];
+
+    private static readonly string[] WindowsBuiltInIdPrefixes =
+    [
+        "microsoft.appinstaller",
+        "microsoft.desktopappinstaller",
+        "microsoft.edge",
+        "microsoft.windowsterminal",
+        "microsoft.windowsappruntime",
+        "microsoft.winappruntime",
+        "microsoft.ui.xaml",
+        "microsoft.vclibs",
+        "microsoft.net.native",
+        "microsoft.services.store",
+        "microsoft.winget.",
+        "microsoft.sechealthui",
+        "microsoft.windowscalculator",
+        "microsoft.windowsnotepad",
+        "microsoft.windows.photos",
+        "microsoft.paint",
+        "microsoft.screensketch",
+        "microsoft.windowsalarms",
+        "microsoft.windowscamera",
+        "microsoft.windowssoundrecorder",
+        "microsoft.windowsstore",
+        "microsoft.windowsfeedbackhub",
+        "microsoft.gethelp",
+        "microsoft.getstarted",
+        "microsoft.people",
+        "microsoft.yourphone",
+        "microsoft.zunemusic",
+        "microsoft.zunevideo",
+        "microsoft.gamingapp",
+        "microsoft.gamingservices",
+        "microsoft.xbox",
+        "microsoft.bing",
+        "microsoft.todos",
+        "microsoft.stickynotes",
+        "microsoft.powerautomatedesktop",
+        "microsoft.quickassist",
+        "microsoft.copilot",
+        "microsoft.startexperiencesapp",
+        "microsoft.storepurchaseapp",
+        "microsoft.onedrive",
+        "microsoft.outlookforwindows",
+        "microsoft.av1videoextension",
+        "microsoft.avcencodervideoextension",
+        "microsoft.heifimageextension",
+        "microsoft.hevcvideoextension",
+        "microsoft.mpeg2videoextension",
+        "microsoft.rawimageextension",
+        "microsoft.vp9videoextensions",
+        "microsoft.webmediaextensions",
+        "microsoft.webpimageextension",
+        "microsoft.applicationcompatibilityenhancements",
+        "microsoft.languageexperiencepack",
+        "microsoft.storeengagement",
+        "microsoft.mspaint",
+        "microsoft.windowsmaps",
+        "microsoft.windowscommunicationsapps",
+        "microsoft.wallet",
+        "microsoft.mixedreality",
+        "microsoft.3dbuilder",
+        "microsoft.549981c3f5f10",
+        "microsoftcorporationii.",
+        "microsoftwindows.",
+        "clipchamp.clipchamp",
+    ];
+
+    private static readonly string[] WindowsBuiltInNamePrefixes =
+    [
+        "windows calculator",
+        "windows notepad",
+        "windows media player",
+        "windows photo viewer",
+        "windows photos",
+        "windows security",
+        "windows terminal",
+        "windows clock",
+        "windows camera",
+        "windows sound recorder",
+        "windows voice recorder",
+        "windows maps",
+        "windows backup",
+        "windows web experience pack",
+        "windows package manager source",
+        "windows app runtime",
+        "windows application compatibility",
+        "winappruntime.",
+        "microsoft edge",
+        "microsoft store",
+        "microsoft photos",
+        "microsoft clipchamp",
+        "microsoft copilot",
+        "microsoft onedrive",
+        "microsoft tips",
+        "microsoft people",
+        "microsoft sticky notes",
+        "microsoft to do",
+        "app installer",
+        "game bar",
+        "game speech window",
+        "xbox",
+        "snipping tool",
+        "phone link",
+        "quick assist",
+        "feedback hub",
+        "get help",
+        "av1 video extension",
+        "avc encoder video extension",
+        "heif image extension",
+        "hevc video extension",
+        "mpeg-2 video extension",
+        "raw image extension",
+        "vp9 video extension",
+        "web media extension",
+        "webp image extension",
+        "microsoft paint",
+        "paint 3d",
+    ];
+
+    private static readonly HashSet<string> WindowsBuiltInExactNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "paint",
+    };
+
+    /// <summary>
+    /// Classifies whether an installed package is a Windows built-in / inbox OS application or system component,
+    /// versus a user-installed application or CLI package.
+    /// </summary>
+    public static bool IsWindowsBuiltInApp(string? manager, string? id, string? name, string? source = null)
+    {
+        var mgr = PackageManagerHubService.NormalizeManager(manager);
+        if (!string.Equals(mgr, PackageManagerHubService.ManagerWinget, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var rawId = (id ?? string.Empty).Trim();
+        var rawName = (name ?? string.Empty).Trim();
+        var lowerId = rawId.ToLowerInvariant();
+        var lowerName = rawName.ToLowerInvariant();
+
+        // Normalize MSIX package identity prefix for matching (e.g. "MSIX\Microsoft.WindowsNotepad_..." -> "microsoft.windowsnotepad")
+        var normalizedId = lowerId;
+        var isMsix = false;
+        if (lowerId.StartsWith(@"msix\", StringComparison.Ordinal))
+        {
+            isMsix = true;
+            var rest = lowerId[5..];
+            var underscore = rest.IndexOf('_');
+            normalizedId = underscore > 0 ? rest[..underscore] : rest;
+        }
+
+        // Explicit exceptions: developer & productivity Microsoft apps installed by users stay in User Apps.
+        foreach (var userPrefix in UserMicrosoftIdPrefixes)
+        {
+            if (normalizedId.StartsWith(userPrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        if (lowerId.StartsWith(@"arp\", StringComparison.Ordinal))
+        {
+            // ARP registry entries are Win32 user/dev installers unless explicitly an OS built-in browser/component.
+            return lowerName is "microsoft edge" or "microsoft edge webview2 runtime" or "microsoft onedrive";
+        }
+
+        // Microsoft-published MSIX system & inbox packages
+        if (isMsix &&
+            (normalizedId.StartsWith("microsoft.", StringComparison.Ordinal) ||
+             normalizedId.StartsWith("microsoftwindows.", StringComparison.Ordinal) ||
+             normalizedId.StartsWith("microsoftcorporationii.", StringComparison.Ordinal) ||
+             normalizedId.StartsWith("windows.", StringComparison.Ordinal) ||
+             normalizedId.StartsWith("clipchamp.", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        foreach (var builtInPrefix in WindowsBuiltInIdPrefixes)
+        {
+            if (normalizedId.StartsWith(builtInPrefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        // Match known inbox names (covers Microsoft Store 9N/9P IDs and localized/MSIX entries)
+        if (WindowsBuiltInExactNames.Contains(lowerName))
+        {
+            return true;
+        }
+
+        foreach (var namePrefix in WindowsBuiltInNamePrefixes)
+        {
+            if (lowerName == namePrefix ||
+                lowerName.StartsWith(namePrefix + " ", StringComparison.Ordinal) ||
+                lowerName.StartsWith(namePrefix + "-", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private sealed record CachedPackageDetails(PackageDetails Details, DateTimeOffset CachedAt);
 
     private const int MaxDetailsCacheEntries = 200;
@@ -353,23 +582,24 @@ public static class WingetService
             throw new InvalidOperationException($"Failed starting {Path.GetFileName(exe)}");
         }
 
-        async Task PumpAsync(StreamReader reader, string level)
+        async Task PumpAsync(StreamReader reader, bool isStderr)
         {
             while (true)
             {
                 var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
                 if (line is null) break;
                 var crIdx = line.LastIndexOf('\r');
-                var cleaned = (crIdx >= 0 ? line[(crIdx + 1)..] : line).Trim();
+                var cleaned = ConPtyRunner.StripAnsi(crIdx >= 0 ? line[(crIdx + 1)..] : line).Trim();
                 if (ConPtyRunner.IsMeaningfulWingetLine(cleaned))
                 {
+                    var level = isStderr ? ToolsService.ClassifyStderrLogLevel(cleaned) : "STDOUT";
                     log?.Invoke(level, cleaned, cleaned);
                 }
             }
         }
 
-        var t1 = PumpAsync(proc.StandardOutput, "STDOUT");
-        var t2 = PumpAsync(proc.StandardError, "STDERR");
+        var t1 = PumpAsync(proc.StandardOutput, isStderr: false);
+        var t2 = PumpAsync(proc.StandardError, isStderr: true);
 
         try
         {
@@ -1038,7 +1268,7 @@ public static class WingetService
         ];
 
         var entries = new List<RegistryAppEntry>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var indexByDedup = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (root, path) in locations)
         {
@@ -1063,10 +1293,27 @@ public static class WingetService
                         }
                         var dispVer = CleanInstalledVersion(sk.GetValue("DisplayVersion") as string);
                         var pub = (sk.GetValue("Publisher") as string)?.Trim() ?? string.Empty;
+                        var dispIcon = (sk.GetValue("DisplayIcon") as string)?.Trim() ?? string.Empty;
+                        var installLoc = (sk.GetValue("InstallLocation") as string)?.Trim() ?? string.Empty;
                         var dedupKey = $"{dispName}|{dispVer}";
-                        if (seen.Add(dedupKey))
+
+                        var entry = new RegistryAppEntry(dispName, dispVer, pub, subName, dispIcon, installLoc);
+                        if (indexByDedup.TryGetValue(dedupKey, out var existingIdx))
                         {
-                            entries.Add(new RegistryAppEntry(dispName, dispVer, pub));
+                            var existing = entries[existingIdx];
+                            if (string.IsNullOrEmpty(existing.DisplayIcon) && !string.IsNullOrEmpty(dispIcon))
+                            {
+                                entries[existingIdx] = entry;
+                            }
+                            else if (string.IsNullOrEmpty(existing.InstallLocation) && !string.IsNullOrEmpty(installLoc))
+                            {
+                                entries[existingIdx] = existing with { InstallLocation = installLoc };
+                            }
+                        }
+                        else
+                        {
+                            indexByDedup[dedupKey] = entries.Count;
+                            entries.Add(entry);
                         }
                     }
                     catch

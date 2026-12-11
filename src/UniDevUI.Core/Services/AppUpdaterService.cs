@@ -30,13 +30,11 @@ public static class AppUpdaterService
 
     private static readonly HttpClient Http = CreateHttpClient();
 
-    private static HttpClient CreateHttpClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (Portable Self-Updater)");
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        return client;
-    }
+    private static HttpClient CreateHttpClient() =>
+        HttpClientFactory.Create(
+            TimeSpan.FromSeconds(20),
+            "UniDevUI/2.0 (Portable Self-Updater)",
+            acceptHeader: "application/vnd.github+json");
 
     public static async Task<AppUpdateInfo> CheckLatestReleaseAsync(
         string currentVersion,
@@ -287,122 +285,144 @@ public static class AppUpdaterService
         var exeDir = Path.GetDirectoryName(currentExePath)!;
         var tempWorkDir = Path.Combine(Path.GetTempPath(), $"UniDevUI_Update_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempWorkDir);
-
-        log?.Invoke("INFO",
-            $"Downloading UniDevUI v{info.LatestVersion} ({info.AssetName})...",
-            $"Mengunduh UniDevUI v{info.LatestVersion} ({info.AssetName})...");
-
-        var downloadedPath = await ArchiveService.DownloadFileNamedAsync(
-            info.AssetUrl,
-            tempWorkDir,
-            info.AssetName,
-            onProgress,
-            log,
-            maxBytes: 256L * 1024 * 1024,
-            expectedSha256: expectedSha256,
-            expectedSize: info.AssetSize > 0 ? info.AssetSize : null,
-            ct: ct).ConfigureAwait(false);
-
-        log?.Invoke("OK",
-            $"SHA-256 integrity verified ({expectedSha256[..12]}...).",
-            $"Integritas SHA-256 terverifikasi ({expectedSha256[..12]}...).");
-
         var stagedExePath = currentExePath + ".new";
-        if (downloadedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-        {
-            using var archive = ZipFile.OpenRead(downloadedPath);
-            var exeEntry = archive.Entries.FirstOrDefault(e => e.Name.Equals("UniDevUI.exe", StringComparison.OrdinalIgnoreCase))
-                ?? archive.Entries.FirstOrDefault(e => e.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
-            if (exeEntry is null)
-            {
-                throw new InvalidDataException("Downloaded update ZIP does not contain an .exe binary.");
-            }
-            exeEntry.ExtractToFile(stagedExePath, overwrite: true);
-        }
-        else
-        {
-            File.Copy(downloadedPath, stagedExePath, overwrite: true);
-            ArchiveService.VerifyFileIntegrity(stagedExePath, expectedSha256, info.AssetSize > 0 ? info.AssetSize : null);
-        }
-
-        ValidatePeExecutable(stagedExePath);
-        VerifyAuthenticodeIfSigned(stagedExePath, log);
+        var scriptLaunched = false;
 
         try
         {
-            Directory.Delete(tempWorkDir, recursive: true);
+            log?.Invoke("INFO",
+                $"Downloading UniDevUI v{info.LatestVersion} ({info.AssetName})...",
+                $"Mengunduh UniDevUI v{info.LatestVersion} ({info.AssetName})...");
+
+            var downloadedPath = await ArchiveService.DownloadFileNamedAsync(
+                info.AssetUrl,
+                tempWorkDir,
+                info.AssetName,
+                onProgress,
+                log,
+                maxBytes: 256L * 1024 * 1024,
+                expectedSha256: expectedSha256,
+                expectedSize: info.AssetSize > 0 ? info.AssetSize : null,
+                ct: ct).ConfigureAwait(false);
+
+            log?.Invoke("OK",
+                $"SHA-256 integrity verified ({expectedSha256[..12]}...).",
+                $"Integritas SHA-256 terverifikasi ({expectedSha256[..12]}...).");
+
+            if (downloadedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                using var archive = ZipFile.OpenRead(downloadedPath);
+                var exeEntry = archive.Entries.FirstOrDefault(e => e.Name.Equals("UniDevUI.exe", StringComparison.OrdinalIgnoreCase))
+                    ?? archive.Entries.FirstOrDefault(e => e.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+                if (exeEntry is null)
+                {
+                    throw new InvalidDataException("Downloaded update ZIP does not contain an .exe binary.");
+                }
+                exeEntry.ExtractToFile(stagedExePath, overwrite: true);
+            }
+            else
+            {
+                File.Copy(downloadedPath, stagedExePath, overwrite: true);
+                ArchiveService.VerifyFileIntegrity(stagedExePath, expectedSha256, info.AssetSize > 0 ? info.AssetSize : null);
+            }
+
+            ValidatePeExecutable(stagedExePath);
+            VerifyAuthenticodeIfSigned(stagedExePath, log);
+
+            var pid = Environment.ProcessId;
+            var scriptPath = Path.Combine(Path.GetTempPath(), $"unidevui_apply_update_{pid}.ps1");
+            var psScript = new StringBuilder();
+            psScript.AppendLine("$ErrorActionPreference = 'Stop'");
+            psScript.AppendLine($"$targetPid = {pid}");
+            psScript.AppendLine($"$currentExe = '{EscapeSingleQuotes(currentExePath)}'");
+            psScript.AppendLine($"$stagedExe = '{EscapeSingleQuotes(stagedExePath)}'");
+            psScript.AppendLine($"$backupExe = '{EscapeSingleQuotes(currentExePath + ".bak")}'");
+            psScript.AppendLine($"$workDir = '{EscapeSingleQuotes(exeDir)}'");
+            psScript.AppendLine("for ($i = 0; $i -lt 120; $i++) {");
+            psScript.AppendLine("    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
+            psScript.AppendLine("    Start-Sleep -Milliseconds 250");
+            psScript.AppendLine("}");
+            psScript.AppendLine("Start-Sleep -Milliseconds 300");
+            psScript.AppendLine("$updated = $false");
+            psScript.AppendLine("$lastError = ''");
+            psScript.AppendLine("for ($attempt = 0; $attempt -lt 10; $attempt++) {");
+            psScript.AppendLine("    try {");
+            psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
+            psScript.AppendLine("        if (Test-Path $currentExe) { Move-Item -LiteralPath $currentExe -Destination $backupExe -Force }");
+            psScript.AppendLine("        Move-Item -LiteralPath $stagedExe -Destination $currentExe -Force");
+            psScript.AppendLine("        $selfTest = Start-Process -FilePath $currentExe -ArgumentList '--self-test' -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden");
+            psScript.AppendLine("        if ($selfTest.ExitCode -ne 0) { throw \"New binary failed self-test with exit code $($selfTest.ExitCode)\" }");
+            psScript.AppendLine("        $launched = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru");
+            psScript.AppendLine("        Start-Sleep -Seconds 2");
+            psScript.AppendLine("        if ($launched.HasExited -and $launched.ExitCode -ne 0) { throw \"New binary exited unexpectedly with code $($launched.ExitCode)\" }");
+            psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
+            psScript.AppendLine("        $updated = $true");
+            psScript.AppendLine("        break");
+            psScript.AppendLine("    } catch {");
+            psScript.AppendLine("        $lastError = $_.Exception.Message");
+            psScript.AppendLine("        if (Test-Path $backupExe) {");
+            psScript.AppendLine("            if (Test-Path $currentExe) { Remove-Item -LiteralPath $currentExe -Force -ErrorAction SilentlyContinue }");
+            psScript.AppendLine("            Move-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue");
+            psScript.AppendLine("        }");
+            psScript.AppendLine("        Start-Sleep -Milliseconds 350");
+            psScript.AppendLine("    }");
+            psScript.AppendLine("}");
+            psScript.AppendLine("if (-not $updated) {");
+            psScript.AppendLine("    try {");
+            psScript.AppendLine("        $dataDir = Join-Path $workDir 'data'");
+            psScript.AppendLine("        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null");
+            psScript.AppendLine("        $errFile = Join-Path $dataDir 'update_error.log'");
+            psScript.AppendLine("        \"[$(Get-Date -Format 'o')] Update failed and rolled back: $lastError\" | Add-Content -LiteralPath $errFile -Encoding UTF8");
+            psScript.AppendLine("    } catch {}");
+            psScript.AppendLine("    if (Test-Path $currentExe) { Start-Process -FilePath $currentExe -WorkingDirectory $workDir }");
+            psScript.AppendLine("}");
+            psScript.AppendLine($"Remove-Item -LiteralPath '{EscapeSingleQuotes(scriptPath)}' -Force -ErrorAction SilentlyContinue");
+
+            File.WriteAllText(scriptPath, psScript.ToString(), new UTF8Encoding(false));
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-WindowStyle");
+            psi.ArgumentList.Add("Hidden");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+
+            Process.Start(psi);
+            scriptLaunched = true;
+            log?.Invoke("OK",
+                $"Update v{info.LatestVersion} staged. Restarting UniDevUI...",
+                $"Update v{info.LatestVersion} siap dipasang. Memulai ulang UniDevUI...");
         }
-        catch { }
-
-        var pid = Environment.ProcessId;
-        var scriptPath = Path.Combine(Path.GetTempPath(), $"unidevui_apply_update_{pid}.ps1");
-        var psScript = new StringBuilder();
-        psScript.AppendLine("$ErrorActionPreference = 'Stop'");
-        psScript.AppendLine($"$targetPid = {pid}");
-        psScript.AppendLine($"$currentExe = '{EscapeSingleQuotes(currentExePath)}'");
-        psScript.AppendLine($"$stagedExe = '{EscapeSingleQuotes(stagedExePath)}'");
-        psScript.AppendLine($"$backupExe = '{EscapeSingleQuotes(currentExePath + ".bak")}'");
-        psScript.AppendLine($"$workDir = '{EscapeSingleQuotes(exeDir)}'");
-        psScript.AppendLine("for ($i = 0; $i -lt 120; $i++) {");
-        psScript.AppendLine("    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
-        psScript.AppendLine("    Start-Sleep -Milliseconds 250");
-        psScript.AppendLine("}");
-        psScript.AppendLine("Start-Sleep -Milliseconds 300");
-        psScript.AppendLine("$updated = $false");
-        psScript.AppendLine("$lastError = ''");
-        psScript.AppendLine("for ($attempt = 0; $attempt -lt 10; $attempt++) {");
-        psScript.AppendLine("    try {");
-        psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
-        psScript.AppendLine("        if (Test-Path $currentExe) { Move-Item -LiteralPath $currentExe -Destination $backupExe -Force }");
-        psScript.AppendLine("        Move-Item -LiteralPath $stagedExe -Destination $currentExe -Force");
-        psScript.AppendLine("        $selfTest = Start-Process -FilePath $currentExe -ArgumentList '--self-test' -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden");
-        psScript.AppendLine("        if ($selfTest.ExitCode -ne 0) { throw \"New binary failed self-test with exit code $($selfTest.ExitCode)\" }");
-        psScript.AppendLine("        $launched = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru");
-        psScript.AppendLine("        Start-Sleep -Seconds 2");
-        psScript.AppendLine("        if ($launched.HasExited -and $launched.ExitCode -ne 0) { throw \"New binary exited unexpectedly with code $($launched.ExitCode)\" }");
-        psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
-        psScript.AppendLine("        $updated = $true");
-        psScript.AppendLine("        break");
-        psScript.AppendLine("    } catch {");
-        psScript.AppendLine("        $lastError = $_.Exception.Message");
-        psScript.AppendLine("        if (Test-Path $backupExe) {");
-        psScript.AppendLine("            if (Test-Path $currentExe) { Remove-Item -LiteralPath $currentExe -Force -ErrorAction SilentlyContinue }");
-        psScript.AppendLine("            Move-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue");
-        psScript.AppendLine("        }");
-        psScript.AppendLine("        Start-Sleep -Milliseconds 350");
-        psScript.AppendLine("    }");
-        psScript.AppendLine("}");
-        psScript.AppendLine("if (-not $updated) {");
-        psScript.AppendLine("    try {");
-        psScript.AppendLine("        $dataDir = Join-Path $workDir 'data'");
-        psScript.AppendLine("        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null");
-        psScript.AppendLine("        $errFile = Join-Path $dataDir 'update_error.log'");
-        psScript.AppendLine("        \"[$(Get-Date -Format 'o')] Update failed and rolled back: $lastError\" | Add-Content -LiteralPath $errFile -Encoding UTF8");
-        psScript.AppendLine("    } catch {}");
-        psScript.AppendLine("    if (Test-Path $currentExe) { Start-Process -FilePath $currentExe -WorkingDirectory $workDir }");
-        psScript.AppendLine("}");
-        psScript.AppendLine($"Remove-Item -LiteralPath '{EscapeSingleQuotes(scriptPath)}' -Force -ErrorAction SilentlyContinue");
-
-        File.WriteAllText(scriptPath, psScript.ToString(), new UTF8Encoding(false));
-
-        var psi = new ProcessStartInfo
+        finally
         {
-            FileName = "powershell.exe",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        psi.ArgumentList.Add("-NoProfile");
-        psi.ArgumentList.Add("-ExecutionPolicy");
-        psi.ArgumentList.Add("Bypass");
-        psi.ArgumentList.Add("-WindowStyle");
-        psi.ArgumentList.Add("Hidden");
-        psi.ArgumentList.Add("-File");
-        psi.ArgumentList.Add(scriptPath);
+            try
+            {
+                if (Directory.Exists(tempWorkDir))
+                {
+                    Directory.Delete(tempWorkDir, recursive: true);
+                }
+            }
+            catch { }
 
-        Process.Start(psi);
-        log?.Invoke("OK",
-            $"Update v{info.LatestVersion} staged. Restarting UniDevUI...",
-            $"Update v{info.LatestVersion} siap dipasang. Memulai ulang UniDevUI...");
+            if (!scriptLaunched)
+            {
+                try
+                {
+                    if (File.Exists(stagedExePath))
+                    {
+                        File.Delete(stagedExePath);
+                    }
+                }
+                catch { }
+            }
+        }
     }
 
     private static void ValidatePeExecutable(string exePath)

@@ -17,6 +17,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify tag matches project version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw 'GITHUB_REF_NAME is empty.'
+          }
+          $tagVersion = $tag -replace '^v', ''
+          [xml]$csproj = Get-Content -LiteralPath 'src/UniDevUI.App/UniDevUI.App.csproj' -Encoding UTF8
+          $projVersion = ($csproj.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1).Trim()
+          if ($projVersion -ne $tagVersion) {
+            throw "Release tag '$tag' does not match <Version>$projVersion</Version> in src/UniDevUI.App/UniDevUI.App.csproj."
+          }
+          Write-Host "Verified release tag '$tag' matches project version '$projVersion'."
+
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -31,31 +47,63 @@ jobs:
       - name: Run unit tests
         run: dotnet test --configuration Release --no-build --verbosity normal
 
-      - name: Publish portable executable
+      - name: Publish portable executable & ZIP archive
+        id: publish
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
           ./scripts/publish.ps1 -SelfContained
+
           $exePath = 'dist/win-x64/UniDevUI.exe'
+          $exeShaPath = 'dist/win-x64/UniDevUI.exe.sha256'
           if (-not (Test-Path -LiteralPath $exePath)) {
             throw "Portable publish failed: expected executable not found at '$exePath'."
           }
+          if (-not (Test-Path -LiteralPath $exeShaPath)) {
+            throw "Expected per-file checksum not found at '$exeShaPath'."
+          }
 
-      - name: Generate SHA-256 checksum
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $exePath = 'dist/win-x64/UniDevUI.exe'
-          if (-not (Test-Path -LiteralPath $exePath)) {
-            throw "Cannot generate checksum: executable not found at '$exePath'."
+          # Smoke-test the published portable executable before packaging
+          $proc = Start-Process -FilePath $exePath -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Published binary failed --self-test with exit code $($proc.ExitCode)."
           }
-          $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $shaPath = 'dist/win-x64/UniDevUI.exe.sha256'
+          Write-Host "Smoke test (--self-test) passed."
+
+          # Stage and package portable ZIP archive
+          $zipName = "UniDevUI-$tag-win-x64.zip"
+          $zipPath = "dist/win-x64/$zipName"
+          $stageDir = 'dist/zip_stage'
+          if (Test-Path -LiteralPath $stageDir) {
+            Remove-Item -LiteralPath $stageDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+          Copy-Item -LiteralPath $exePath -Destination (Join-Path $stageDir 'UniDevUI.exe')
+          if (Test-Path -LiteralPath 'README.md') { Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stageDir 'README.md') }
+          if (Test-Path -LiteralPath 'LICENSE') { Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stageDir 'LICENSE') }
+
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          Remove-Item -LiteralPath $stageDir -Recurse -Force
+
+          if (-not (Test-Path -LiteralPath $zipPath)) {
+            throw "Portable ZIP archive was not created at '$zipPath'."
+          }
+
+          # Generate unified SHA256SUMS.txt covering both .exe and .zip (plus keep UniDevUI.exe.sha256)
+          $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText($shaPath, "$hash  UniDevUI.exe`n", $utf8NoBom)
-          if (-not (Test-Path -LiteralPath $shaPath)) {
-            throw "Checksum file was not created at '$shaPath'."
-          }
+          $sumsContent = "$exeHash  UniDevUI.exe`n$zipHash  $zipName`n"
+          $sumsPath = 'dist/win-x64/SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($sumsPath, $sumsContent, $utf8NoBom)
+
+          Write-Host "Packaged: $zipPath"
+          Write-Host "Checksums written to $sumsPath"
+          "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
 
       - name: Extract release notes from CHANGELOG.md
         id: changelog
@@ -149,6 +197,8 @@ jobs:
           files: |
             dist/win-x64/UniDevUI.exe
             dist/win-x64/UniDevUI.exe.sha256
+            ${{ steps.publish.outputs.zip_path }}
+            dist/win-x64/SHA256SUMS.txt
           draft: false
           prerelease: false
           generate_release_notes: false

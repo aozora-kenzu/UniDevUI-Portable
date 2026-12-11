@@ -9,15 +9,8 @@ public static partial class LtsUpdaterService
 {
     private static readonly HttpClient SharedClient = CreateHttpClient();
 
-    private static HttpClient CreateHttpClient()
-    {
-        var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(20),
-        };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (LTS Updater)");
-        return client;
-    }
+    private static HttpClient CreateHttpClient() =>
+        HttpClientFactory.Create(TimeSpan.FromSeconds(20), "UniDevUI/2.0 (LTS Updater)");
 
     [GeneratedRegex(@"^MinGit-([0-9.]+)-64-bit\.zip$", RegexOptions.IgnoreCase)]
     private static partial Regex MinGitAssetRegex();

@@ -20,19 +20,11 @@ public static class ArchiveService
 
     private static readonly HttpClient DownloadClient = CreateDownloadClient();
 
-    private static HttpClient CreateDownloadClient()
-    {
-        var handler = new HttpClientHandler
-        {
-            AllowAutoRedirect = true,
-        };
-        var client = new HttpClient(handler)
-        {
-            Timeout = TimeSpan.FromMinutes(15),
-        };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (Windows Portable Package Manager)");
-        return client;
-    }
+    private static HttpClient CreateDownloadClient() =>
+        HttpClientFactory.Create(
+            TimeSpan.FromMinutes(15),
+            "UniDevUI/2.0 (Windows Portable Package Manager)",
+            allowAutoRedirect: true);
 
     public static Task<string> DownloadFileAsync(
         string rawUrl,

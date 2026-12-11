@@ -10,15 +10,8 @@ public static class SizeProbeService
     private static readonly HttpClient SizeClient = CreateClient();
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
-    private static HttpClient CreateClient()
-    {
-        var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(6),
-        };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0");
-        return client;
-    }
+    private static HttpClient CreateClient() =>
+        HttpClientFactory.Create(TimeSpan.FromSeconds(6), "UniDevUI/2.0");
 
     public static string DefaultSizeCachePath()
     {

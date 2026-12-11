@@ -12,10 +12,18 @@ namespace UniDevUI.Core.Services;
 
 public static partial class ToolsService
 {
-    public const string VsBootstrapUrl = "https://aka.ms/vs/17/release/vs_BuildTools.exe";
+    public const string Vs2022BootstrapUrl = "https://aka.ms/vs/17/release/vs_BuildTools.exe";
+    public const string Vs2026BootstrapUrl = "https://aka.ms/vs/stable/vs_buildtools.exe";
+    public const string VsBootstrapUrl = Vs2022BootstrapUrl;
     public const string WebView2WingetId = "Microsoft.EdgeWebView2Runtime";
 
-    private const string VsBuildToolsWingetId = "Microsoft.VisualStudio.2022.BuildTools";
+    public const string VsBuildTools2022WingetId = "Microsoft.VisualStudio.2022.BuildTools";
+    public const string VsBuildTools2026WingetId = "Microsoft.VisualStudio.BuildTools";
+    public const string VsBuildToolsRecommendedOverride =
+        "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+
+    private const string Vs2022ChannelUrl = "https://aka.ms/vs/17/release/channel";
+    private const string Vs2026ChannelUrl = "https://aka.ms/vs/stable/channel";
     private const string WebView2BootstrapUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     private const string BunWinZipUrl = "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64.zip";
     private const string UvWinZipUrl = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
@@ -38,15 +46,8 @@ public static partial class ToolsService
         "pip3.exe", "pip3.bat", "pip3.cmd",
     ];
 
-    private static HttpClient CreateToolHttpClient()
-    {
-        var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(15),
-        };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UniDevUI/2.0 (Version Check)");
-        return client;
-    }
+    private static HttpClient CreateToolHttpClient() =>
+        HttpClientFactory.Create(TimeSpan.FromSeconds(15), "UniDevUI/2.0 (Version Check)");
 
     [GeneratedRegex(@"v?(\d+\.\d+(?:\.\d+)*)")]
     private static partial Regex CleanVersionRegex();
@@ -93,11 +94,41 @@ public static partial class ToolsService
             {
                 st.InPath = PathContainsDir(curPath, st.BinDir);
             }
-            if (ToolLatestCache.TryGetValue(st.Id, out var latest))
+
+            if (st.Variants.Count > 0)
             {
-                st.LatestVersion = latest;
+                foreach (var v in st.Variants)
+                {
+                    if (ToolLatestCache.TryGetValue($"{st.Id}:{v.Key}", out var vLatest))
+                    {
+                        v.LatestVersion = vLatest;
+                    }
+                    else if (ToolLatestCache.TryGetValue(st.Id, out var fallbackLatest) &&
+                             string.Equals(v.Key, st.DefaultVariant, StringComparison.OrdinalIgnoreCase))
+                    {
+                        v.LatestVersion = fallbackLatest;
+                    }
+                    v.VersionStatus = ComputeToolStatus(v.Installed, v.RawVersion, v.LatestVersion);
+                }
+
+                var activeVariant = st.Variants.FirstOrDefault(v => string.Equals(v.Key, st.DefaultVariant, StringComparison.OrdinalIgnoreCase))
+                    ?? st.Variants[0];
+                st.Installed = activeVariant.Installed;
+                st.Version = activeVariant.Version;
+                st.RawVersion = activeVariant.RawVersion;
+                st.LatestVersion = activeVariant.LatestVersion;
+                st.VersionStatus = activeVariant.VersionStatus;
+                st.Location = activeVariant.Location;
+                st.CommandHint = activeVariant.CommandHint;
             }
-            st.VersionStatus = ComputeToolStatus(st.Installed, st.RawVersion, st.LatestVersion);
+            else
+            {
+                if (ToolLatestCache.TryGetValue(st.Id, out var latest))
+                {
+                    st.LatestVersion = latest;
+                }
+                st.VersionStatus = ComputeToolStatus(st.Installed, st.RawVersion, st.LatestVersion);
+            }
         }
 
         return list;
@@ -112,7 +143,8 @@ public static partial class ToolsService
             ["wails2"] = c => FetchGoProxyLatestAsync("https://proxy.golang.org/github.com/wailsapp/wails/v2/@latest", c),
             ["wails3"] = c => FetchGoProxyLatestAsync("https://proxy.golang.org/github.com/wailsapp/wails/v3/@latest", c),
             ["tauri"] = FetchCratesTauriLatestAsync,
-            ["vsbuildtools"] = FetchVSBuildToolsLatestAsync,
+            ["vsbuildtools:2026"] = c => FetchVSBuildToolsLatestAsync(Vs2026ChannelUrl, c),
+            ["vsbuildtools:2022"] = c => FetchVSBuildToolsLatestAsync(Vs2022ChannelUrl, c),
             ["webview2"] = FetchWebView2LatestAsync,
             ["scoop"] = c => FetchGitHubLatestTagAsync("https://api.github.com/repos/ScoopInstaller/Scoop/releases/latest", c),
             ["choco"] = c => FetchGitHubLatestTagAsync("https://api.github.com/repos/chocolatey/choco/releases/latest", c),
@@ -153,6 +185,14 @@ public static partial class ToolsService
         {
             ToolLatestCache[kv.Key] = kv.Value;
         }
+        if (results.TryGetValue("vsbuildtools:2026", out var vs26))
+        {
+            ToolLatestCache["vsbuildtools"] = vs26;
+        }
+        else if (results.TryGetValue("vsbuildtools:2022", out var vs22))
+        {
+            ToolLatestCache["vsbuildtools"] = vs22;
+        }
         return new Dictionary<string, string>(results, StringComparer.OrdinalIgnoreCase);
     }
 
@@ -162,7 +202,8 @@ public static partial class ToolsService
         string baseDir,
         BiLogger? log,
         Action<ProgressEvent>? onProgress,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? variant = null)
     {
         var normMode = (mode ?? string.Empty).Trim().ToLowerInvariant();
         if (normMode is not ("update" or "fix"))
@@ -184,7 +225,7 @@ public static partial class ToolsService
                     await InstallCargoTauriAsync(baseDir, normMode, log, ct).ConfigureAwait(false);
                     break;
                 case "vsbuildtools":
-                    await InstallVSBuildToolsAsync(baseDir, normMode, log, onProgress, ct).ConfigureAwait(false);
+                    await InstallVSBuildToolsAsync(baseDir, normMode, variant, log, onProgress, ct).ConfigureAwait(false);
                     break;
                 case "webview2":
                     await InstallWebView2Async(baseDir, normMode, log, onProgress, ct).ConfigureAwait(false);
@@ -463,39 +504,186 @@ public static partial class ToolsService
         return st;
     }
 
+    public sealed record VsBuildToolsSpec(
+        string Variant,
+        string Label,
+        string DisplayName,
+        string WingetId,
+        string BootstrapUrl,
+        string BootstrapFileName,
+        string ChannelUrl,
+        string MajorPrefix,
+        string CommandHint,
+        string OverrideArgs);
+
+    public sealed record VsWhereInfo(
+        string DisplayName,
+        string ProductId,
+        string InstallationPath,
+        string InstallationVersion,
+        string CatalogDisplayVersion);
+
+    public static VsBuildToolsSpec ResolveVsBuildToolsSpec(string? variant)
+    {
+        var norm = (variant ?? string.Empty).Trim().ToLowerInvariant();
+        if (norm is "2022" or "17" or "v17" or "vs2022")
+        {
+            return new VsBuildToolsSpec(
+                Variant: "2022",
+                Label: "Visual Studio 2022 (v17)",
+                DisplayName: "Visual Studio Build Tools 2022",
+                WingetId: VsBuildTools2022WingetId,
+                BootstrapUrl: Vs2022BootstrapUrl,
+                BootstrapFileName: "vs_BuildTools_2022.exe",
+                ChannelUrl: Vs2022ChannelUrl,
+                MajorPrefix: "17.",
+                CommandHint: $"winget install {VsBuildTools2022WingetId} (VCTools + Recommended)",
+                OverrideArgs: VsBuildToolsRecommendedOverride);
+        }
+
+        return new VsBuildToolsSpec(
+            Variant: "2026",
+            Label: "Visual Studio 2026 (v18)",
+            DisplayName: "Visual Studio Build Tools 2026",
+            WingetId: VsBuildTools2026WingetId,
+            BootstrapUrl: Vs2026BootstrapUrl,
+            BootstrapFileName: "vs_BuildTools_2026.exe",
+            ChannelUrl: Vs2026ChannelUrl,
+            MajorPrefix: "18.",
+            CommandHint: $"winget install {VsBuildTools2026WingetId} (VCTools + Recommended)",
+            OverrideArgs: VsBuildToolsRecommendedOverride);
+    }
+
     private static async Task<ToolStatus> DetectVSBuildToolsAsync(CancellationToken ct)
     {
+        var spec2026 = ResolveVsBuildToolsSpec("2026");
+        var spec2022 = ResolveVsBuildToolsSpec("2022");
+
         var st = new ToolStatus
         {
             Id = "vsbuildtools",
-            Name = "Visual Studio Build Tools 2022",
+            Name = "Visual Studio Build Tools",
             Category = "sdk",
-            Description = "MSVC compiler (cl.exe), linker & Windows SDK for Rust/CGo",
-            CommandHint = "winget install Microsoft.VisualStudio.2022.BuildTools (VCTools)",
+            Description = "MSVC compiler (cl.exe), linker & Windows SDK for Rust/CGo (VCTools + Recommended)",
+            CommandHint = spec2026.CommandHint,
             InPath = true,
+            DefaultVariant = "2026",
         };
 
+        List<VsWhereInfo> detected = [];
         var progX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)") ?? @"C:\Program Files (x86)";
         var vswhere = Path.Combine(progX86, "Microsoft Visual Studio", "Installer", "vswhere.exe");
         if (File.Exists(vswhere))
         {
-            var info = await RunVsWhereJsonAsync(vswhere, ct).ConfigureAwait(false);
-            if (info is not null)
-            {
-                st.Installed = true;
-                st.Location = info.InstallationPath;
-                st.RawVersion = NormalizeToolVersion(info.InstallationVersion);
-                st.Version = (!string.IsNullOrEmpty(info.CatalogDisplayVersion) && !string.IsNullOrEmpty(info.InstallationVersion))
-                    ? $"{info.CatalogDisplayVersion} ({info.InstallationVersion})"
-                    : (!string.IsNullOrEmpty(info.InstallationVersion) ? info.InstallationVersion : info.DisplayName);
-            }
+            detected = await RunVsWhereJsonAsync(vswhere, ct).ConfigureAwait(false);
         }
+
+        var v2026 = BuildVsVariantStatus(spec2026, MatchVsWhereForVariant(detected, "2026"));
+        var v2022 = BuildVsVariantStatus(spec2022, MatchVsWhereForVariant(detected, "2022"));
+        st.Variants = [v2026, v2022];
+
+        // Default to whichever is installed (preferring 2026 if both exist), otherwise 2026 (newest stable).
+        var active = v2026.Installed ? v2026 : (v2022.Installed ? v2022 : v2026);
+        st.DefaultVariant = active.Key;
+        st.Installed = active.Installed;
+        st.Location = active.Location;
+        st.RawVersion = active.RawVersion;
+        st.Version = active.Version;
+        st.CommandHint = active.CommandHint;
+
         return st;
     }
 
-    private sealed record VsWhereInfo(string DisplayName, string InstallationPath, string InstallationVersion, string CatalogDisplayVersion);
+    private static ToolVariantStatus BuildVsVariantStatus(VsBuildToolsSpec spec, VsWhereInfo? info)
+    {
+        var variant = new ToolVariantStatus
+        {
+            Key = spec.Variant,
+            Label = spec.Label,
+            CommandHint = spec.CommandHint,
+        };
 
-    private static async Task<VsWhereInfo?> RunVsWhereJsonAsync(string vswherePath, CancellationToken ct)
+        if (info is not null)
+        {
+            variant.Installed = true;
+            variant.Location = info.InstallationPath;
+            variant.RawVersion = NormalizeToolVersion(info.InstallationVersion);
+            variant.Version = (!string.IsNullOrEmpty(info.CatalogDisplayVersion) && !string.IsNullOrEmpty(info.InstallationVersion))
+                ? $"{info.CatalogDisplayVersion} ({info.InstallationVersion})"
+                : (!string.IsNullOrEmpty(info.InstallationVersion) ? info.InstallationVersion : info.DisplayName);
+        }
+
+        return variant;
+    }
+
+    public static List<VsWhereInfo> ParseVsWhereJson(string? json)
+    {
+        var results = new List<VsWhereInfo>();
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return results;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return results;
+            }
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var disp = item.TryGetProperty("displayName", out var dp) ? dp.GetString() ?? string.Empty : string.Empty;
+                var prodId = item.TryGetProperty("productId", out var pidp) ? pidp.GetString() ?? string.Empty : string.Empty;
+                var instPath = item.TryGetProperty("installationPath", out var ip) ? ip.GetString() ?? string.Empty : string.Empty;
+                var instVer = item.TryGetProperty("installationVersion", out var ivp) ? ivp.GetString() ?? string.Empty : string.Empty;
+                var catVer = string.Empty;
+                if (item.TryGetProperty("catalog", out var cat) &&
+                    cat.TryGetProperty("productDisplayVersion", out var pdv))
+                {
+                    catVer = pdv.GetString() ?? string.Empty;
+                }
+                if (!string.IsNullOrWhiteSpace(disp) || !string.IsNullOrWhiteSpace(instPath))
+                {
+                    results.Add(new VsWhereInfo(disp, prodId, instPath, instVer, catVer));
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed JSON.
+        }
+
+        return results;
+    }
+
+    public static VsWhereInfo? MatchVsWhereForVariant(IReadOnlyList<VsWhereInfo> entries, string variant)
+    {
+        if (entries.Count == 0)
+        {
+            return null;
+        }
+
+        var spec = ResolveVsBuildToolsSpec(variant);
+        var matching = entries.Where(e =>
+            e.InstallationVersion.StartsWith(spec.MajorPrefix, StringComparison.OrdinalIgnoreCase) ||
+            e.DisplayName.Contains(spec.Variant, StringComparison.OrdinalIgnoreCase) ||
+            e.InstallationPath.Contains($@"\{spec.Variant}\", StringComparison.OrdinalIgnoreCase) ||
+            (spec.Variant == "2026" && e.InstallationPath.Contains(@"\18\", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        if (matching.Count == 0)
+        {
+            return null;
+        }
+
+        return matching.FirstOrDefault(e =>
+                   e.ProductId.Contains("BuildTools", StringComparison.OrdinalIgnoreCase) ||
+                   e.DisplayName.Contains("Build Tools", StringComparison.OrdinalIgnoreCase))
+               ?? matching[0];
+    }
+
+    private static async Task<List<VsWhereInfo>> RunVsWhereJsonAsync(string vswherePath, CancellationToken ct)
     {
         try
         {
@@ -509,36 +697,16 @@ public static partial class ToolsService
 
             if (exitCode != 0 || string.IsNullOrWhiteSpace(stdout))
             {
-                return null;
+                return [];
             }
 
-            using var doc = JsonDocument.Parse(stdout);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            {
-                return null;
-            }
-            foreach (var item in doc.RootElement.EnumerateArray())
-            {
-                var disp = item.TryGetProperty("displayName", out var dp) ? dp.GetString() ?? string.Empty : string.Empty;
-                var instPath = item.TryGetProperty("installationPath", out var ip) ? ip.GetString() ?? string.Empty : string.Empty;
-                var instVer = item.TryGetProperty("installationVersion", out var ivp) ? ivp.GetString() ?? string.Empty : string.Empty;
-                var catVer = string.Empty;
-                if (item.TryGetProperty("catalog", out var cat) &&
-                    cat.TryGetProperty("productDisplayVersion", out var pdv))
-                {
-                    catVer = pdv.GetString() ?? string.Empty;
-                }
-                if (!string.IsNullOrWhiteSpace(disp) || !string.IsNullOrWhiteSpace(instPath))
-                {
-                    return new VsWhereInfo(disp, instPath, instVer, catVer);
-                }
-            }
+            return ParseVsWhereJson(stdout);
         }
         catch
         {
             // Ignore vswhere errors.
+            return [];
         }
-        return null;
     }
 
     private static ToolStatus DetectWebView2()
@@ -854,9 +1022,9 @@ public static partial class ToolsService
         return crate.TryGetProperty("max_version", out var mv) ? mv.GetString() ?? string.Empty : string.Empty;
     }
 
-    private static async Task<string> FetchVSBuildToolsLatestAsync(CancellationToken ct)
+    private static async Task<string> FetchVSBuildToolsLatestAsync(string channelUrl, CancellationToken ct)
     {
-        using var doc = await FetchJsonDocAsync("https://aka.ms/vs/17/release/channel", ct).ConfigureAwait(false);
+        using var doc = await FetchJsonDocAsync(channelUrl, ct).ConfigureAwait(false);
         if (doc.RootElement.TryGetProperty("channelItems", out var items) && items.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in items.EnumerateArray())
@@ -1014,16 +1182,18 @@ public static partial class ToolsService
     private static async Task InstallVSBuildToolsAsync(
         string baseDir,
         string mode,
+        string? variant,
         BiLogger? log,
         Action<ProgressEvent>? onProgress,
         CancellationToken ct)
     {
-        const string overrideArgs = "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
+        var spec = ResolveVsBuildToolsSpec(variant);
+        var overrideArgs = spec.OverrideArgs;
         var wingetExe = FindWingetExe();
         if (!string.IsNullOrEmpty(wingetExe))
         {
             var subCmd = mode == "update" ? "upgrade" : "install";
-            var args = new List<string> { subCmd, "--id", VsBuildToolsWingetId, "-e" };
+            var args = new List<string> { subCmd, "--id", spec.WingetId, "-e" };
             if (mode == "fix")
             {
                 args.Add("--force");
@@ -1031,12 +1201,12 @@ public static partial class ToolsService
             args.AddRange(["--accept-source-agreements", "--accept-package-agreements", "--override", overrideArgs]);
 
             log?.Invoke("CMD",
-                $"winget {subCmd} {VsBuildToolsWingetId} (VCTools Workload)...",
-                $"winget {subCmd} {VsBuildToolsWingetId} (VCTools Workload)...");
+                $"winget {subCmd} {spec.WingetId} (VCTools + Recommended)...",
+                $"winget {subCmd} {spec.WingetId} (VCTools + Rekomendasi)...");
             try
             {
                 await RunStreamingCommandAsync(wingetExe, args, BuildMergedEnvPath(baseDir), log, ct).ConfigureAwait(false);
-                log?.Invoke("OK", "Visual Studio Build Tools 2022 completed.", "Visual Studio Build Tools 2022 selesai diproses.");
+                log?.Invoke("OK", $"{spec.DisplayName} completed.", $"{spec.DisplayName} selesai diproses.");
                 return;
             }
             catch (OperationCanceledException)
@@ -1052,14 +1222,14 @@ public static partial class ToolsService
         }
 
         log?.Invoke("INFO",
-            "Downloading vs_BuildTools.exe bootstrapper from Microsoft...",
-            "Mengunduh bootstrapper vs_BuildTools.exe dari Microsoft...");
+            $"Downloading {spec.BootstrapFileName} ({spec.DisplayName}) from Microsoft...",
+            $"Mengunduh {spec.BootstrapFileName} ({spec.DisplayName}) dari Microsoft...");
         var cacheDir = Path.Combine(baseDir, "_cache");
         var installer = await ArchiveService.DownloadFileNamedAsync(
-            VsBootstrapUrl,
+            spec.BootstrapUrl,
             cacheDir,
-            "vs_BuildTools.exe",
-            WrapToolProgress(onProgress, "VS Build Tools"),
+            spec.BootstrapFileName,
+            WrapToolProgress(onProgress, spec.DisplayName),
             log,
             ct).ConfigureAwait(false);
 
@@ -1070,7 +1240,7 @@ public static partial class ToolsService
             _ => ["--wait", "--passive", "--add", "Microsoft.VisualStudio.Workload.VCTools", "--includeRecommended"],
         };
 
-        onProgress?.Invoke(new ProgressEvent("install", -1, Detail: "VS Build Tools..."));
+        onProgress?.Invoke(new ProgressEvent("install", -1, Detail: $"{spec.DisplayName}..."));
         var bootStr = string.Join(' ', bootArgs);
         log?.Invoke("CMD", $"Running {installer} {bootStr}", $"Menjalankan {installer} {bootStr}");
 
@@ -1081,8 +1251,8 @@ public static partial class ToolsService
         catch (Exception ex) when (IsExitCode(ex, 3010))
         {
             log?.Invoke("OK",
-                "Visual Studio Build Tools completed; restart Windows to finish applying updates.",
-                "Visual Studio Build Tools selesai; restart Windows untuk menyelesaikan pembaruan.");
+                $"{spec.DisplayName} completed; restart Windows to finish applying updates.",
+                $"{spec.DisplayName} selesai; restart Windows untuk menyelesaikan pembaruan.");
         }
     }
 
@@ -1490,8 +1660,8 @@ public static partial class ToolsService
             throw;
         }
 
-        var stdoutTask = PumpStreamAsync(proc.StandardOutput, "STDOUT", log, ct);
-        var stderrTask = PumpStreamAsync(proc.StandardError, "STDERR", log, ct);
+        var stdoutTask = PumpStreamAsync(proc.StandardOutput, isStderr: false, log, ct);
+        var stderrTask = PumpStreamAsync(proc.StandardError, isStderr: true, log, ct);
 
         try
         {
@@ -1517,7 +1687,157 @@ public static partial class ToolsService
         }
     }
 
-    private static async Task PumpStreamAsync(StreamReader reader, string level, BiLogger? log, CancellationToken ct)
+    /// <summary>
+    /// Classifies a line emitted on StandardError so normal CLI progress output
+    /// (such as Go module downloads, Cargo compilation, Git cloning, or npm notices)
+    /// is logged as neutral STDOUT rather than alarming red ERROR lines.
+    /// </summary>
+    public static string ClassifyStderrLogLevel(string? rawLine)
+    {
+        var cleaned = ConPtyRunner.StripAnsi(rawLine).Trim();
+        if (string.IsNullOrEmpty(cleaned))
+        {
+            return "STDOUT";
+        }
+
+        var lower = cleaned.ToLowerInvariant();
+
+        // 1. Known benign progress / informational prefixes written to stderr by Go, Cargo, Rustup, Git, uv, npm, etc.
+        string[] benignPrefixes =
+        [
+            "go: downloading ",
+            "go: finding ",
+            "go: added ",
+            "go: upgraded ",
+            "go: downgraded ",
+            "downloading ",
+            "downloaded ",
+            "compiling ",
+            "checking ",
+            "updating ",
+            "installing ",
+            "installed ",
+            "fetching ",
+            "fetched ",
+            "resolving ",
+            "resolved ",
+            "prepared ",
+            "cloning ",
+            "receiving ",
+            "unpacking ",
+            "extracting ",
+            "finished ",
+            "npm notice",
+            "info:",
+            "notice:",
+        ];
+        foreach (var prefix in benignPrefixes)
+        {
+            if (lower.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return "STDOUT";
+            }
+        }
+
+        // 2. Clear error markers -> ERROR (red)
+        string[] errorPrefixes =
+        [
+            "error:",
+            "error[",
+            "err:",
+            "err!",
+            "fatal:",
+            "fatal error",
+            "panic:",
+            "npm error",
+            "npm err!",
+            "pip error",
+            "cargo error",
+            "go: error",
+            "go: cannot ",
+            "go: failed ",
+            "go: invalid ",
+            "go: unknown ",
+            "go: malformed ",
+            "traceback (most recent call last)",
+            "unhandled exception",
+        ];
+        foreach (var prefix in errorPrefixes)
+        {
+            if (lower.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return "ERROR";
+            }
+        }
+
+        string[] errorContains =
+        [
+            " error:",
+            " error[",
+            " fatal:",
+            "exception:",
+            "failed to ",
+            "failure:",
+            "cannot find ",
+            "could not ",
+            "unable to ",
+            "not recognized as",
+            "command not found",
+            "access is denied",
+            "permission denied",
+            "hash mismatch",
+            "checksum mismatch",
+            "installation failed",
+            "build failed",
+            "exit status ",
+            "no such file or directory",
+            "module not found",
+            "econnrefused",
+            "enotfound",
+            "etimedout",
+            "eacces",
+            "eperm",
+        ];
+        foreach (var marker in errorContains)
+        {
+            if (lower.Contains(marker, StringComparison.Ordinal))
+            {
+                return "ERROR";
+            }
+        }
+
+        // 3. Clear warning markers -> WARN (amber)
+        string[] warnPrefixes =
+        [
+            "warn:",
+            "warn ",
+            "warning:",
+            "warning ",
+            "npm warn",
+            "caution:",
+            "deprecated:",
+        ];
+        foreach (var prefix in warnPrefixes)
+        {
+            if (lower.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return "WARN";
+            }
+        }
+
+        if (lower.Contains(" warning:", StringComparison.Ordinal) ||
+            lower.Contains(" warning[", StringComparison.Ordinal) ||
+            lower.Contains("deprecationwarning", StringComparison.Ordinal) ||
+            lower.Contains("pip's dependency resolver", StringComparison.Ordinal))
+        {
+            return "WARN";
+        }
+
+        // 4. Default stderr lines without error/warning markers are treated as neutral CLI output.
+        return "STDOUT";
+    }
+
+    private static async Task PumpStreamAsync(StreamReader reader, bool isStderr, BiLogger? log, CancellationToken ct)
     {
         while (true)
         {
@@ -1526,10 +1846,13 @@ public static partial class ToolsService
             {
                 break;
             }
-            var trimmed = line.Trim();
-            if (!string.IsNullOrEmpty(trimmed))
+            var crIdx = line.LastIndexOf('\r');
+            var frame = crIdx >= 0 ? line[(crIdx + 1)..] : line;
+            var cleaned = ConPtyRunner.StripAnsi(frame).Trim();
+            if (!string.IsNullOrEmpty(cleaned))
             {
-                log?.Invoke(level, trimmed, trimmed);
+                var level = isStderr ? ClassifyStderrLogLevel(cleaned) : "STDOUT";
+                log?.Invoke(level, cleaned, cleaned);
             }
         }
     }
@@ -2217,6 +2540,20 @@ public static partial class ToolsService
             CommandHint = s.CommandHint,
             Requires = s.Requires,
             DownloadSize = s.DownloadSize,
+            DefaultVariant = s.DefaultVariant,
+            Variants = s.Variants.Select(v => new ToolVariantStatus
+            {
+                Key = v.Key,
+                Label = v.Label,
+                Installed = v.Installed,
+                Version = v.Version,
+                RawVersion = v.RawVersion,
+                LatestVersion = v.LatestVersion,
+                VersionStatus = v.VersionStatus,
+                Location = v.Location,
+                CommandHint = v.CommandHint,
+                DownloadSize = v.DownloadSize,
+            }).ToList(),
         }).ToList();
 
     private sealed class ToolExitException(int exitCode, string message) : Exception(message)

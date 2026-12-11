@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UniDevUI.App.ViewModels"
+        xmlns:models="using:UniDevUI.Core.Models"
         x:Class="UniDevUI.App.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="UniDevUI v2"
@@ -131,6 +132,16 @@
                                 </StackPanel>
                             </Button>
 
+                            <!-- Installed Apps (User Apps + Windows Built-in) -->
+                            <Button Classes="rail-item" Classes.active="{Binding IsSectionInstalled}"
+                                    Command="{Binding SelectSectionCommand}" CommandParameter="installed">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                    <PathIcon Width="16" Height="16" HorizontalAlignment="Center"
+                                              Data="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm-10 9.5L7.5 13l1.4-1.4 1.1 1.1 3.6-3.6L15 10.5l-5 5z" />
+                                    <TextBlock Text="{Binding L.RailInstalled}" FontSize="10" HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
                             <!-- Updates (with amber count pill) -->
                             <Button Classes="rail-item" Classes.active="{Binding IsSectionUpdates}"
                                     Command="{Binding SelectSectionCommand}" CommandParameter="updates">
@@ -214,7 +225,7 @@
                                         <Button Classes="uni-btn uni-btn-primary uni-btn-sm"
                                                 IsEnabled="{Binding IsNotBusy}"
                                                 Command="{Binding CheckLtsUpdatesCommand}">
-                                            <TextBlock Text="{Binding L.BtnCheckLts}" />
+                                            <TextBlock Text="{Binding L.BtnCheckUpdate}" />
                                         </Button>
                                         <Button Classes="uni-btn uni-btn-sm"
                                                 IsEnabled="{Binding IsNotBusy}"
@@ -328,8 +339,8 @@
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchRuntimesPlaceholder}" Margin="0,0,10,0" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding CheckLtsUpdatesCommand}">
-                                            <TextBlock Text="{Binding L.BtnCheckLts}" />
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding CheckRuntimeUpdatesCommand}">
+                                            <TextBlock Text="{Binding L.BtnCheckUpdate}" />
                                         </Button>
                                         <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding SyncDefaultPackagesCommand}">
                                             <TextBlock Text="{Binding L.BtnSyncDefaults}" />
@@ -416,9 +427,14 @@
                             <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchRuntimesPlaceholder}" Margin="0,0,10,0" />
-                                    <Button Grid.Column="1" Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshToolsCommand}">
-                                        <TextBlock Text="{Binding L.BtnRefresh}" />
-                                    </Button>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding CheckToolUpdatesCommand}">
+                                            <TextBlock Text="{Binding L.BtnCheckUpdate}" />
+                                        </Button>
+                                        <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshToolsCommand}">
+                                            <TextBlock Text="{Binding L.BtnRefresh}" />
+                                        </Button>
+                                    </StackPanel>
                                 </Grid>
                             </Border>
 
@@ -617,21 +633,21 @@
                         </Grid>
 
                         <!-- ============================================
-                             VIEW E: INSTALLED & UPDATES MULTI-MANAGER TABLE
+                             VIEW E: INSTALLED APPS & UPDATES MULTI-MANAGER TABLE
                              ============================================ -->
-                        <Grid IsVisible="{Binding IsSectionUpdates}" RowDefinitions="Auto,Auto,Auto,Auto,*">
+                        <Grid IsVisible="{Binding IsSectionInstalledOrUpdates}" RowDefinitions="Auto,Auto,Auto,Auto,*">
                             <Border Grid.Row="0" Background="{StaticResource BgSurfaceBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,9">
                                 <Grid ColumnDefinitions="*,Auto">
-                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding L.SearchAppsPlaceholder}" Margin="0,0,10,0" />
+                                    <TextBox Classes="search-input" Text="{Binding SearchQuery}" Watermark="{Binding InstalledSectionSearchPlaceholder}" Margin="0,0,10,0" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsVisible="{Binding CanRunPrimaryUpdate}" Command="{Binding RunPrimaryUpdateActionCommand}">
+                                        <Button Classes="uni-btn uni-btn-primary uni-btn-sm" IsVisible="{Binding ShowPrimaryUpdateAction}" Command="{Binding RunPrimaryUpdateActionCommand}">
                                             <TextBlock Text="{Binding PrimaryUpdateActionButtonText}" />
                                         </Button>
-                                        <Button Classes="uni-btn uni-btn-sm" IsVisible="{Binding HasUpdateSelection}" Content="✕" ToolTip.Tip="{Binding L.BtnClearSelection}" Command="{Binding ClearUpdateSelectionCommand}" />
+                                        <Button Classes="uni-btn uni-btn-sm" IsVisible="{Binding ShowClearUpdateSelection}" Content="✕" ToolTip.Tip="{Binding L.BtnClearSelection}" Command="{Binding ClearUpdateSelectionCommand}" />
                                         <Button Classes="uni-btn uni-btn-sm" IsEnabled="{Binding IsNotBusy}" Command="{Binding RefreshWindowsAppsCommand}">
                                             <TextBlock Text="{Binding L.BtnRefresh}" />
                                         </Button>
-                                        <Button Classes="uni-btn uni-btn-sm" Command="{Binding OpenIgnoredConfigCommand}">
+                                        <Button Classes="uni-btn uni-btn-sm" IsVisible="{Binding IsSectionUpdates}" Command="{Binding OpenIgnoredConfigCommand}">
                                             <TextBlock Text="{Binding L.BtnIgnoredConf}" />
                                         </Button>
                                     </StackPanel>
@@ -639,17 +655,30 @@
                             </Border>
 
                             <Border Grid.Row="1" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,7">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubUpdates}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="updates">
-                                        <TextBlock Text="{Binding UpdatesSubTabText}" />
-                                    </Button>
-                                    <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubAll}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="all">
-                                        <TextBlock Text="{Binding AllInstalledSubTabText}" />
-                                    </Button>
-                                    <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubIgnored}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="ignored">
-                                        <TextBlock Text="{Binding IgnoredSubTabText}" />
-                                    </Button>
-                                </StackPanel>
+                                <Grid>
+                                    <!-- Installed Section Sub-Tabs: User Apps | Windows Built-in | All Installed -->
+                                    <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsSectionInstalled}">
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsInstalledOriginUser}" Command="{Binding SelectInstalledOriginTabCommand}" CommandParameter="user">
+                                            <TextBlock Text="{Binding UserAppsSubTabText}" />
+                                        </Button>
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsInstalledOriginWindows}" Command="{Binding SelectInstalledOriginTabCommand}" CommandParameter="windows">
+                                            <TextBlock Text="{Binding WindowsBuiltInSubTabText}" />
+                                        </Button>
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsInstalledOriginAll}" Command="{Binding SelectInstalledOriginTabCommand}" CommandParameter="all">
+                                            <TextBlock Text="{Binding AllInstalledSubTabText}" />
+                                        </Button>
+                                    </StackPanel>
+
+                                    <!-- Updates Section Sub-Tabs: Updates | Ignored -->
+                                    <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsSectionUpdates}">
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubUpdates}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="updates">
+                                            <TextBlock Text="{Binding UpdatesSubTabText}" />
+                                        </Button>
+                                        <Button Classes="pill-btn" Classes.active="{Binding IsInstalledSubIgnored}" Command="{Binding SelectInstalledSubTabCommand}" CommandParameter="ignored">
+                                            <TextBlock Text="{Binding IgnoredSubTabText}" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
 
                             <Border Grid.Row="2" Background="{StaticResource BgAppBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,6">
@@ -697,6 +726,7 @@
                                         <DataTemplate x:DataType="vm:InstalledAppItemViewModel">
                                             <Grid ColumnDefinitions="28,*,140,175,92">
                                                 <CheckBox Grid.Column="0" VerticalAlignment="Center"
+                                                          IsVisible="{Binding ShowSelectionCheckbox}"
                                                           IsChecked="{Binding IsSelectedForUpdate}"
                                                           IsEnabled="{Binding CanSelectForUpdate}" />
 
@@ -1458,6 +1488,22 @@
 
                                                 <TextBlock Text="{Binding Description}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
 
+                                                <StackPanel Spacing="5" IsVisible="{Binding HasVersionChoices}">
+                                                    <TextBlock Text="{Binding VersionSelectorLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                                    <ComboBox Classes="ver-select" HorizontalAlignment="Stretch"
+                                                              ItemsSource="{Binding Variants}"
+                                                              SelectedItem="{Binding SelectedVariant}">
+                                                        <ComboBox.ItemTemplate>
+                                                            <DataTemplate x:DataType="models:ToolVariantStatus">
+                                                                <TextBlock Text="{Binding DisplayLabel}" FontSize="11.5" />
+                                                            </DataTemplate>
+                                                        </ComboBox.ItemTemplate>
+                                                    </ComboBox>
+                                                    <TextBlock Text="{Binding VersionRecommendedNote}" FontSize="10.5"
+                                                               Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap"
+                                                               IsVisible="{Binding HasVersionRecommendedNote}" />
+                                                </StackPanel>
+
                                                 <Border Classes="cmd-box">
                                                     <TextBlock Text="{Binding CommandDisplay}" FontSize="11" Foreground="{StaticResource AccentBlueBrush}" TextWrapping="Wrap" />
                                                 </Border>
@@ -1587,17 +1633,23 @@
                                                     </StackPanel>
                                                 </StackPanel>
 
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <Border Classes="badge-installed">
+                                                <WrapPanel Orientation="Horizontal">
+                                                    <Border Classes="badge-installed" Margin="0,0,6,4">
                                                         <TextBlock Text="{Binding ManagerLabel}" FontSize="10.5" Foreground="{StaticResource AccentBlueBrush}" />
                                                     </Border>
-                                                    <Border Classes="badge-active" IsVisible="{Binding PinnedCurated}">
+                                                    <Border Classes="badge-idle" IsVisible="{Binding IsWindowsBuiltIn}" Margin="0,0,6,4">
+                                                        <TextBlock Text="{Binding AppOriginBadgeText}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-active" IsVisible="{Binding IsUserInstalledApp}" Margin="0,0,6,4">
+                                                        <TextBlock Text="{Binding AppOriginBadgeText}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" />
+                                                    </Border>
+                                                    <Border Classes="badge-active" IsVisible="{Binding PinnedCurated}" Margin="0,0,6,4">
                                                         <TextBlock Text="{Binding CuratedBadgeText}" FontSize="10.5" Foreground="{StaticResource GreenBrush}" />
                                                     </Border>
-                                                    <Border Classes="badge-purple" IsVisible="{Binding HasPolicyBadge}">
+                                                    <Border Classes="badge-purple" IsVisible="{Binding HasPolicyBadge}" Margin="0,0,6,4">
                                                         <TextBlock Text="{Binding PolicyBadgeText}" FontSize="10.5" Foreground="{StaticResource PurpleBrush}" />
                                                     </Border>
-                                                </StackPanel>
+                                                </WrapPanel>
 
                                                 <Border Classes="cmd-box">
                                                     <TextBlock Text="{Binding VersionSummaryText}" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" />

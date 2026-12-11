@@ -365,6 +365,151 @@ public sealed class PackageManagerHubTests
     }
 
     [Fact]
+    public void IconifyHelpersPrioritizeShortNamesAndMatchExpandedBrandSets()
+    {
+        Assert.Equal("google-chrome", IconDatabaseService.SanitizeIconCacheSlug("  Google_Chrome!! "));
+        Assert.Equal("stirling-pdf", IconDatabaseService.SanitizeIconCacheSlug("Stirling PDF"));
+        Assert.Equal(string.Empty, IconDatabaseService.SanitizeIconCacheSlug("../../../"));
+
+        var denoQueries = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "DenoLand.Deno", "Deno");
+        Assert.Equal("deno", denoQueries[0]);
+
+        var claudeQueries = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "Anthropic.Claude", "Claude");
+        Assert.Equal("claude", claudeQueries[0]);
+
+        var opencodeQueries = IconDatabaseService.ResolveIconifyQueryCandidates("npm", "@opencode/cli", "@opencode/cli");
+        Assert.Equal("opencode", opencodeQueries[0]);
+
+        var stirlingQueries = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "StirlingTools.StirlingPDF", "Stirling-PDF");
+        Assert.Contains("stirling-pdf", stirlingQueries);
+
+        var laragonQueries = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "LeNgocKhoa.Laragon", "Laragon 6.0.0");
+        Assert.Equal("laragon", laragonQueries[0]);
+
+        var navicatQueries = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "PremiumSoft.NavicatPremium", "PremiumSoft Navicat Premium 17.2");
+        Assert.Contains("navicat", navicatQueries);
+
+        var host = IconDatabaseService.IconifyApiHosts[0];
+        Assert.Equal("https://icons.botsec.dev", host);
+        var searchUrl = IconDatabaseService.BuildIconifySearchUrl(host + "/", "deno");
+        Assert.Equal($"{host}/search?query=deno&limit=32", searchUrl);
+
+        var logosSearchUrl = IconDatabaseService.BuildIconifySearchUrl(host + "/", "deno", 32, "Logos");
+        Assert.Equal($"{host}/search?query=deno&limit=32&category=Logos", logosSearchUrl);
+
+        var directNames = IconDatabaseService.BuildIconifyDirectLookupNames(stirlingQueries);
+        Assert.Contains("stirling-pdf", directNames);
+        var batchUrl = IconDatabaseService.BuildIconifyBatchJsonUrl(host + "/", "selfhst", directNames);
+        Assert.StartsWith($"{host}/selfhst.json?icons=", batchUrl);
+        Assert.Contains("stirling-pdf", batchUrl);
+
+        var batchJson = """{"prefix":"selfhst","icons":{"stirling-pdf":{"body":"<path/>"}},"not_found":["stirlingpdf"]}""";
+        Assert.Equal("stirling-pdf", IconDatabaseService.TrySelectMatchFromBatchJson(batchJson, directNames));
+
+        var svgUrl = IconDatabaseService.BuildIconifySvgUrl(host + "/", "thesvg-color", "deno");
+        Assert.Equal($"{host}/thesvg-color/deno.svg", svgUrl);
+        Assert.DoesNotContain("height=", svgUrl);
+
+        var emSvg = """<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"><path fill="#0e83cd" d="M0 0h24v24z"/></svg>""";
+        var normalizedEmSvg = IconDatabaseService.NormalizeSvgForDarkTheme(emSvg);
+        Assert.DoesNotContain("1em", normalizedEmSvg);
+        Assert.Contains("width=\"24\"", normalizedEmSvg);
+        Assert.Contains("height=\"24\"", normalizedEmSvg);
+
+        var json = """{"icons":["simple-icons:claude","logos:claude-icon","thesvg-color:claude-color","thesvg-color:claude-browser"]}""";
+        var best = IconDatabaseService.TrySelectBestIconifyMatch(json, claudeQueries);
+        Assert.NotNull(best);
+        Assert.Equal(("thesvg-color", "claude-color"), best!.Value);
+
+        var monoJson = """{"icons":["hugeicons:claude","thesvg:claude","simple-icons:claude"]}""";
+        var monoBest = IconDatabaseService.TrySelectBestIconifyMatch(monoJson, claudeQueries);
+        Assert.NotNull(monoBest);
+        Assert.Equal(("thesvg", "claude"), monoBest!.Value);
+
+        var fallbackSetJson = """{"icons":["hugeicons:claude","ri:claude-fill"]}""";
+        var fallbackSetBest = IconDatabaseService.TrySelectBestIconifyMatch(fallbackSetJson, claudeQueries);
+        Assert.NotNull(fallbackSetBest);
+        Assert.Equal(("hugeicons", "claude"), fallbackSetBest!.Value);
+
+        var colorOnlyJson = """{"icons":["logos:claude-ai","thesvg-color:claude-color"]}""";
+        var colorBest = IconDatabaseService.TrySelectBestIconifyMatch(colorOnlyJson, claudeQueries);
+        Assert.NotNull(colorBest);
+        Assert.Equal(("thesvg-color", "claude-color"), colorBest!.Value);
+
+        var vscodeJson = """{"icons":["vscode-icons:file-type-deno","arcticons:other-app"]}""";
+        var vscodeBest = IconDatabaseService.TrySelectBestIconifyMatch(vscodeJson, denoQueries);
+        Assert.NotNull(vscodeBest);
+        Assert.Equal(("vscode-icons", "file-type-deno"), vscodeBest!.Value);
+
+        var unrelatedJson = """{"icons":["thesvg-color:something-else"]}""";
+        Assert.Null(IconDatabaseService.TrySelectBestIconifyMatch(unrelatedJson, denoQueries));
+
+        var portableDir = IconDatabaseService.DefaultPortableSvgDir(@"C:\Apps\UniDevUI\");
+        Assert.Equal(@"C:\Apps\UniDevUI\data\icons", portableDir);
+
+        var portableDbPath = IconDatabaseService.DefaultCachePath(@"C:\Apps\UniDevUI\");
+        Assert.Equal(@"C:\Apps\UniDevUI\data\icon_database_v2.json", portableDbPath);
+
+        // CamelCase Winget ID prioritizes hyphenated slug so cache aligns with display name
+        Assert.Equal("stirling-pdf", stirlingQueries[0]);
+
+        // ARP\, MSIX\, Store 9... IDs should resolve to clean product slugs without publisher hijack
+        var arpFirefox = IconDatabaseService.ResolveIconifyQueryCandidates("winget", @"ARP\Machine\X64\Mozilla Firefox", "Mozilla Firefox (x64 en-US)");
+        Assert.Equal("firefox", arpFirefox[0]);
+
+        var storeFirefox = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "9NZVDKPMR9RD", "Mozilla Firefox");
+        Assert.Equal("firefox", storeFirefox[0]);
+
+        var msixThunderbird = IconDatabaseService.ResolveIconifyQueryCandidates(
+            "winget",
+            @"MSIX\MozillaThunderbird.MozillaThunderbirdRelease_162.0.0.0_x64__h5892qc0xkpca",
+            "Mozilla Thunderbird");
+        Assert.Equal("thunderbird", msixThunderbird[0]);
+
+        var storeThunderbird = IconDatabaseService.ResolveIconifyQueryCandidates("winget", "9MX7TGVGQFCL", "Mozilla Thunderbird");
+        Assert.Equal("thunderbird", storeThunderbird[0]);
+
+        // Google Favicon Grabber helper: accepts real product domains, rejects blocklisted registries/hosts
+        Assert.Equal(
+            "https://www.google.com/s2/favicons?domain=navicat.com&sz=64",
+            IconDatabaseService.BuildGoogleFaviconUrl("https://www.navicat.com/en/products"));
+        Assert.Equal(string.Empty, IconDatabaseService.BuildGoogleFaviconUrl("https://github.com/org/repo"));
+        Assert.Equal(string.Empty, IconDatabaseService.BuildGoogleFaviconUrl("https://www.npmjs.com/package/foo"));
+        Assert.Equal(string.Empty, IconDatabaseService.BuildGoogleFaviconUrl("https://pypi.org/project/bar"));
+        Assert.Equal(string.Empty, IconDatabaseService.BuildGoogleFaviconUrl("http://localhost:3000"));
+    }
+
+    [Fact]
+    public void ParseScoopSearchIgnoresWarnNoMatchesDiagnosticLines()
+    {
+        var fastEmpty = """
+            WARN  No matches found.
+            """;
+        Assert.Empty(PackageManagerHubService.ParseScoopSearchFast(fastEmpty));
+
+        var fastMixed = """
+            WARN  Skipping stale bucket
+            'extras' bucket:
+                firefox (136.0)
+            """;
+        var parsedFast = PackageManagerHubService.ParseScoopSearchFast(fastMixed);
+        var entry = Assert.Single(parsedFast);
+        Assert.Equal("firefox", entry.Id);
+        Assert.Equal("136.0", entry.Version);
+        Assert.Equal("extras", entry.Source);
+
+        var tableWithWarn = """
+            Name    Version Source Binaries
+            ----    ------- ------ --------
+            WARN    No      matches found.
+            ripgrep 14.1.1  main   rg.exe
+            """;
+        var parsedTable = PackageManagerHubService.ParseScoopSearch(tableWithWarn);
+        var rg = Assert.Single(parsedTable);
+        Assert.Equal("ripgrep", rg.Id);
+    }
+
+    [Fact]
     public void ComputeSearchRelevanceScorePrioritizesExactAndPrefixMatches()
     {
         var exact = PackageManagerHubService.ComputeSearchRelevanceScore("git", "Git", "Distributed VCS", "winget", true, "git");
@@ -512,13 +657,15 @@ public sealed class PackageManagerHubTests
 
         var loc = new LocalizationService();
         loc.SetLanguage("en");
+        Assert.Equal("Check Update", loc.BtnCheckUpdate);
         Assert.Equal("Show UniDevUI", loc.TrayShowApp);
-        Assert.Equal("Check LTS Updates", loc.TrayCheckLts);
+        Assert.Equal("Check Updates", loc.TrayCheckLts);
         Assert.Contains("3 update(s) available", loc.FormatTrayUpdatesTooltip(3));
 
         loc.SetLanguage("id");
+        Assert.Equal("Cek Update", loc.BtnCheckUpdate);
         Assert.Equal("Tampilkan UniDevUI", loc.TrayShowApp);
-        Assert.Equal("Cek Update LTS", loc.TrayCheckLts);
+        Assert.Equal("Cek Update", loc.TrayCheckLts);
         Assert.Equal("Keluar UniDevUI", loc.TrayQuitApp);
         Assert.Contains("3 pembaruan tersedia", loc.FormatTrayUpdatesTooltip(3));
 

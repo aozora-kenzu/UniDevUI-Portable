@@ -34,6 +34,10 @@ public sealed partial class QueueItemViewModel : ObservableObject
         {
             _ = LoadIconAsync(manager, packageId, title, iconUrl);
         }
+        else if (_iconBitmap is null)
+        {
+            _iconBitmap = AppIconCacheService.Default.GetDefaultAppIcon();
+        }
     }
 
     public string Key { get; }

@@ -64,4 +64,81 @@ public sealed class ToolsAndSizeTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void ClassifyStderrLogLevelDistinguishesBenignProgressWarningsAndErrors()
+    {
+        // Benign progress/info emitted on stderr by Go, Cargo, Git, Rustup, npm
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("go: downloading github.com/containerd/console v1.0.3"));
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("go: downloading github.com/pkg/errors v0.9.1"));
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("   Compiling thiserror v2.0.0"));
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("Downloading crates ..."));
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("Cloning into 'repo'..."));
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("npm notice New minor version of npm available!"));
+        Assert.Equal("STDOUT", ToolsService.ClassifyStderrLogLevel("info: downloading component 'cargo'"));
+
+        // Warnings emitted on stderr
+        Assert.Equal("WARN", ToolsService.ClassifyStderrLogLevel("npm WARN deprecated rimraf@3.0.2"));
+        Assert.Equal("WARN", ToolsService.ClassifyStderrLogLevel("\x1b[33mwarning:\x1b[0m unused variable `x`"));
+        Assert.Equal("WARN", ToolsService.ClassifyStderrLogLevel("WARN  Skipping stale bucket"));
+
+        // True errors emitted on stderr
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("\x1b[31merror[E0425]:\x1b[0m cannot find value `x`"));
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("npm ERR! code ECONNREFUSED"));
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("fatal: not a git repository (or any of the parent directories): .git"));
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("go: cannot find main module"));
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("Failed to download package metadata"));
+    }
+
+    [Fact]
+    public void VsBuildToolsSpecAndVsWhereParserSeparate2022And2026WithRecommendedOnly()
+    {
+        var spec2026 = ToolsService.ResolveVsBuildToolsSpec("2026");
+        Assert.Equal("2026", spec2026.Variant);
+        Assert.Equal("Microsoft.VisualStudio.BuildTools", spec2026.WingetId);
+        Assert.Equal("https://aka.ms/vs/stable/vs_buildtools.exe", spec2026.BootstrapUrl);
+        Assert.Contains("--add Microsoft.VisualStudio.Workload.VCTools", spec2026.OverrideArgs);
+        Assert.Contains("--includeRecommended", spec2026.OverrideArgs);
+        Assert.DoesNotContain("--all", spec2026.OverrideArgs);
+
+        var specDefault = ToolsService.ResolveVsBuildToolsSpec(null);
+        Assert.Equal("2026", specDefault.Variant);
+
+        var spec2022 = ToolsService.ResolveVsBuildToolsSpec("2022");
+        Assert.Equal("2022", spec2022.Variant);
+        Assert.Equal("Microsoft.VisualStudio.2022.BuildTools", spec2022.WingetId);
+        Assert.Equal("https://aka.ms/vs/17/release/vs_BuildTools.exe", spec2022.BootstrapUrl);
+        Assert.Contains("--add Microsoft.VisualStudio.Workload.VCTools", spec2022.OverrideArgs);
+        Assert.Contains("--includeRecommended", spec2022.OverrideArgs);
+
+        var vswhereJson = """
+            [
+              {
+                "displayName": "Visual Studio Build Tools 2022",
+                "productId": "Microsoft.VisualStudio.Product.BuildTools",
+                "installationPath": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools",
+                "installationVersion": "17.14.36109.1",
+                "catalog": { "productDisplayVersion": "17.14.2" }
+              },
+              {
+                "displayName": "Visual Studio Build Tools 2026",
+                "productId": "Microsoft.VisualStudio.Product.BuildTools",
+                "installationPath": "C:\\Program Files (x86)\\Microsoft Visual Studio\\18\\BuildTools",
+                "installationVersion": "18.12.1.0",
+                "catalog": { "productDisplayVersion": "18.12.1" }
+              }
+            ]
+            """;
+
+        var parsed = ToolsService.ParseVsWhereJson(vswhereJson);
+        Assert.Equal(2, parsed.Count);
+
+        var match2022 = ToolsService.MatchVsWhereForVariant(parsed, "2022");
+        Assert.NotNull(match2022);
+        Assert.StartsWith("17.", match2022!.InstallationVersion);
+
+        var match2026 = ToolsService.MatchVsWhereForVariant(parsed, "2026");
+        Assert.NotNull(match2026);
+        Assert.StartsWith("18.", match2026!.InstallationVersion);
+    }
 }

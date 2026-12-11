@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -11,17 +12,20 @@ namespace UniDevUI.App.ViewModels;
 public sealed partial class ToolItemViewModel : ObservableObject
 {
     private readonly LocalizationService _l;
-    private readonly Func<string, string, Task> _onRunActionAsync;
+    private readonly Func<string, string, string?, Task> _onRunActionAsync;
     private readonly Func<string, Task> _onAddBinToPathAsync;
+    private readonly ToolStatus _status;
     private bool _isBusy;
 
     public ToolItemViewModel(
         ToolStatus status,
         bool isBusy,
         LocalizationService localization,
-        Func<string, string, Task> onRunActionAsync,
-        Func<string, Task> onAddBinToPathAsync)
+        Func<string, string, string?, Task> onRunActionAsync,
+        Func<string, Task> onAddBinToPathAsync,
+        string? initialVariant = null)
     {
+        _status = status;
         _l = localization;
         _isBusy = isBusy;
         _onRunActionAsync = onRunActionAsync;
@@ -30,37 +34,87 @@ public sealed partial class ToolItemViewModel : ObservableObject
         Id = status.Id;
         Name = status.Name;
         Category = status.Category;
-        Installed = status.Installed;
-        Version = status.Version;
-        RawVersion = status.RawVersion;
-        LatestVersion = status.LatestVersion;
-        VersionStatus = status.VersionStatus;
-        Location = status.Location;
         BinDir = status.BinDir;
         InPath = status.InPath;
         Description = status.Description;
-        CommandHint = status.CommandHint;
         Requires = status.Requires;
-        DownloadSize = status.DownloadSize;
+
+        Variants = new ObservableCollection<ToolVariantStatus>(status.Variants);
+        if (Variants.Count > 0)
+        {
+            var preferredKey = !string.IsNullOrWhiteSpace(initialVariant)
+                ? initialVariant
+                : status.DefaultVariant;
+            _selectedVariant = Variants.FirstOrDefault(v => string.Equals(v.Key, preferredKey, StringComparison.OrdinalIgnoreCase))
+                ?? Variants[0];
+        }
+
         _ = LoadIconAsync();
     }
 
     public string Id { get; }
     public string Name { get; }
     public string Category { get; }
-    public bool Installed { get; }
-    public string Version { get; }
-    public string RawVersion { get; }
-    public string LatestVersion { get; }
-    public string VersionStatus { get; }
-    public string Location { get; }
     public string BinDir { get; }
     public bool InPath { get; }
     public string Description { get; }
-    public string CommandHint { get; }
     public string Requires { get; }
-    public long DownloadSize { get; }
     public string IconMonogram => IconDatabaseService.BuildMonogram(Name, Id);
+
+    public ObservableCollection<ToolVariantStatus> Variants { get; }
+    public bool HasVersionChoices => Variants.Count > 1;
+    public string VersionSelectorLabel => _l.LabelBuildToolsVersion;
+    public string VersionRecommendedNote => Id == "vsbuildtools" ? _l.BuildToolsRecommendedNote : string.Empty;
+    public bool HasVersionRecommendedNote => !string.IsNullOrEmpty(VersionRecommendedNote);
+
+    [ObservableProperty]
+    private ToolVariantStatus? _selectedVariant;
+
+    partial void OnSelectedVariantChanged(ToolVariantStatus? value)
+    {
+        OnPropertyChanged(nameof(Installed));
+        OnPropertyChanged(nameof(IsNotInstalled));
+        OnPropertyChanged(nameof(Version));
+        OnPropertyChanged(nameof(RawVersion));
+        OnPropertyChanged(nameof(LatestVersion));
+        OnPropertyChanged(nameof(VersionStatus));
+        OnPropertyChanged(nameof(Location));
+        OnPropertyChanged(nameof(CommandHint));
+        OnPropertyChanged(nameof(DownloadSize));
+        OnPropertyChanged(nameof(InstalledColText));
+        OnPropertyChanged(nameof(LatestColText));
+        OnPropertyChanged(nameof(StatusDotGreen));
+        OnPropertyChanged(nameof(StatusDotAmber));
+        OnPropertyChanged(nameof(StatusDotMuted));
+        OnPropertyChanged(nameof(StatusBadgeText));
+        OnPropertyChanged(nameof(HasComparisonInfo));
+        OnPropertyChanged(nameof(ComparisonText));
+        OnPropertyChanged(nameof(HasUpdate));
+        OnPropertyChanged(nameof(IsStatusUpToDate));
+        OnPropertyChanged(nameof(IsStatusOutdated));
+        OnPropertyChanged(nameof(IsStatusAhead));
+        OnPropertyChanged(nameof(ShowStatusPill));
+        OnPropertyChanged(nameof(StatusPillText));
+        OnPropertyChanged(nameof(HasLocation));
+        OnPropertyChanged(nameof(LocationText));
+        OnPropertyChanged(nameof(CommandDisplay));
+        OnPropertyChanged(nameof(SizePillText));
+        OnPropertyChanged(nameof(HasSizePill));
+        OnPropertyChanged(nameof(CanInstall));
+        OnPropertyChanged(nameof(CanUpdate));
+        OnPropertyChanged(nameof(CanFix));
+        OnPropertyChanged(nameof(ShowAddBinToPath));
+        OnPropertyChanged(nameof(CanAddBinToPath));
+    }
+
+    public bool Installed => SelectedVariant?.Installed ?? _status.Installed;
+    public string Version => SelectedVariant?.Version ?? _status.Version;
+    public string RawVersion => SelectedVariant?.RawVersion ?? _status.RawVersion;
+    public string LatestVersion => SelectedVariant?.LatestVersion ?? _status.LatestVersion;
+    public string VersionStatus => SelectedVariant?.VersionStatus ?? _status.VersionStatus;
+    public string Location => SelectedVariant?.Location ?? _status.Location;
+    public string CommandHint => SelectedVariant?.CommandHint ?? _status.CommandHint;
+    public long DownloadSize => SelectedVariant?.DownloadSize ?? _status.DownloadSize;
 
     [ObservableProperty]
     private Bitmap? _iconBitmap;
@@ -141,7 +195,7 @@ public sealed partial class ToolItemViewModel : ObservableObject
     {
         "webview2" when DownloadSize > 0 => $"↓ {SizeProbeService.FormatBytes(DownloadSize)}",
         "webview2" => "~1.8 MB",
-        "vsbuildtools" when DownloadSize > 0 => $"↓ {SizeProbeService.FormatBytes(DownloadSize)} + Workload",
+        "vsbuildtools" when DownloadSize > 0 => $"↓ {SizeProbeService.FormatBytes(DownloadSize)} + VCTools",
         "vsbuildtools" => "Bootstrapper + VCTools",
         "wails2" or "wails3" => "go install @latest",
         "tauri" => "cargo install (compile)",
@@ -188,16 +242,18 @@ public sealed partial class ToolItemViewModel : ObservableObject
         OnPropertyChanged(nameof(InstallButtonText));
         OnPropertyChanged(nameof(UpdateButtonText));
         OnPropertyChanged(nameof(FixButtonText));
+        OnPropertyChanged(nameof(VersionSelectorLabel));
+        OnPropertyChanged(nameof(VersionRecommendedNote));
     }
 
     [RelayCommand]
-    private Task InstallAsync() => _onRunActionAsync(Id, "install");
+    private Task InstallAsync() => _onRunActionAsync(Id, "install", SelectedVariant?.Key);
 
     [RelayCommand]
-    private Task UpdateAsync() => _onRunActionAsync(Id, "update");
+    private Task UpdateAsync() => _onRunActionAsync(Id, "update", SelectedVariant?.Key);
 
     [RelayCommand]
-    private Task FixAsync() => _onRunActionAsync(Id, "fix");
+    private Task FixAsync() => _onRunActionAsync(Id, "fix", SelectedVariant?.Key);
 
     [RelayCommand]
     private Task AddBinDirToPathAsync() => _onAddBinToPathAsync(BinDir);

@@ -60,6 +60,7 @@ public sealed class App : Application
 
             desktop.Exit += (_, _) =>
             {
+                _vm?.Dispose();
                 DisposeTrayIcon();
                 Program.ReleaseSingleInstance();
             };
@@ -237,6 +238,7 @@ public sealed class App : Application
             _mainWindow.AllowApplicationExit = true;
             _mainWindow.Close();
         }
+        _vm?.Dispose();
         DisposeTrayIcon();
         Program.ReleaseSingleInstance();
         desktop.Shutdown();

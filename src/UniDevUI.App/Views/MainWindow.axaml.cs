@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -14,6 +16,8 @@ public partial class MainWindow : Window
 {
     private double _lastNormalWidth = 1280;
     private double _lastNormalHeight = 820;
+    private MainWindowViewModel? _subscribedVm;
+    private bool _terminalScrollScheduled;
 
     public bool AllowApplicationExit { get; set; }
 
@@ -23,25 +27,19 @@ public partial class MainWindow : Window
 
         DataContextChanged += (_, _) =>
         {
+            DetachViewModelHandlers();
+
             if (DataContext is MainWindowViewModel vm)
             {
+                _subscribedVm = vm;
                 vm.PickFolderAsync = PickFolderWithStorageProviderAsync;
                 vm.ScrollSearchResultsToTop = ScrollSearchListToTop;
                 vm.CopyTextToClipboard = text =>
                 {
                     _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text);
                 };
-                vm.TerminalLogs.CollectionChanged += (_, _) =>
-                {
-                    ScrollTerminalToBottom();
-                };
-                vm.PropertyChanged += (_, pe) =>
-                {
-                    if (pe.PropertyName == nameof(MainWindowViewModel.ShowTerminalBody) && vm.ShowTerminalBody)
-                    {
-                        ScrollTerminalToBottom();
-                    }
-                };
+                vm.TerminalLogs.CollectionChanged += OnTerminalLogsCollectionChanged;
+                vm.PropertyChanged += OnViewModelPropertyChanged;
 
                 if (vm.InitialWindowWidth >= 1000 && vm.InitialWindowHeight >= 620)
                 {
@@ -52,6 +50,8 @@ public partial class MainWindow : Window
                 }
             }
         };
+
+        Closed += (_, _) => DetachViewModelHandlers();
 
         Opened += (_, _) =>
         {
@@ -104,11 +104,40 @@ public partial class MainWindow : Window
         };
     }
 
+    private void DetachViewModelHandlers()
+    {
+        if (_subscribedVm is not null)
+        {
+            _subscribedVm.TerminalLogs.CollectionChanged -= OnTerminalLogsCollectionChanged;
+            _subscribedVm.PropertyChanged -= OnViewModelPropertyChanged;
+            _subscribedVm = null;
+        }
+    }
+
+    private void OnTerminalLogsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        ScrollTerminalToBottom();
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs pe)
+    {
+        if (pe.PropertyName == nameof(MainWindowViewModel.ShowTerminalBody) &&
+            _subscribedVm is { ShowTerminalBody: true })
+        {
+            ScrollTerminalToBottom();
+        }
+    }
+
     private void ScrollTerminalToBottom()
     {
+        if (_terminalScrollScheduled)
+        {
+            return;
+        }
+        _terminalScrollScheduled = true;
         Dispatcher.UIThread.Post(() =>
         {
-            TerminalScrollViewer.UpdateLayout();
+            _terminalScrollScheduled = false;
             TerminalScrollViewer.Offset = new Vector(0, Math.Max(0, TerminalScrollViewer.Extent.Height - TerminalScrollViewer.Viewport.Height));
         }, DispatcherPriority.Background);
     }
