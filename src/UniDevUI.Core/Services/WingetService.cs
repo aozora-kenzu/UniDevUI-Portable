@@ -497,10 +497,10 @@ public static class WingetService
         var normMode = (mode ?? "install").Trim().ToLowerInvariant();
         var args = normMode switch
         {
-            "update" => new List<string> { "upgrade", "--id", app.WingetId, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements" },
-            "uninstall" => new List<string> { "uninstall", "--id", app.WingetId, "-e", "--silent", "--accept-source-agreements" },
-            "fix" => new List<string> { "install", "--id", app.WingetId, "-e", "--force", "--silent", "--accept-package-agreements", "--accept-source-agreements" },
-            _ => new List<string> { "install", "--id", app.WingetId, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements" },
+            "update" => new List<string> { "upgrade", "--id", app.WingetId, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity" },
+            "uninstall" => new List<string> { "uninstall", "--id", app.WingetId, "-e", "--silent", "--accept-source-agreements", "--disable-interactivity" },
+            "fix" => new List<string> { "install", "--id", app.WingetId, "-e", "--force", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity" },
+            _ => new List<string> { "install", "--id", app.WingetId, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity" },
         };
 
         if (!string.IsNullOrWhiteSpace(app.Source))

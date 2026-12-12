@@ -57,7 +57,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var ver = asm.GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.4";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.5";
     }
 
     private volatile bool _disposed;
@@ -110,6 +110,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _activeTaskCts;
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _bgSchedulerCts;
+    private CancellationTokenSource? _inspectorDetailsCts;
     private string? _lastSelectedRuntimeId;
     private string? _lastSelectedToolId;
     private string? _lastSelectedEssentialId;
@@ -1580,6 +1581,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     if (captured.Manager == PackageManagerHubService.ManagerWinget)
                     {
+                        CancelPendingInspectorDetails();
                         var app = new EssentialApp
                         {
                             Id = captured.PackageId,
@@ -2328,6 +2330,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             opLabel,
             async (onProg, ct) =>
             {
+                CancelPendingInspectorDetails();
                 AppendLog("INFO",
                     $"Executing Winget {mode} for {target.Name} ({target.WingetId})...",
                     $"Menjalankan Winget {mode} untuk {target.Name} ({target.WingetId})...");
@@ -2389,6 +2392,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 opLabel,
                 async (onProg, wCt) =>
                 {
+                    CancelPendingInspectorDetails();
                     AppendLog("INFO",
                         $"Executing Winget {mode} for {display} ({trimmedId})...",
                         $"Menjalankan Winget {mode} untuk {display} ({trimmedId})...");
@@ -2707,9 +2711,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         };
     }
 
+    private void CancelPendingInspectorDetails()
+    {
+        Interlocked.Increment(ref _inspectorDetailsSeq);
+        var oldCts = Interlocked.Exchange(ref _inspectorDetailsCts, null);
+        try { oldCts?.Cancel(); } catch { }
+        try { oldCts?.Dispose(); } catch { }
+    }
+
     private async Task LoadInspectorDetailsAsync(string manager, string id, string name, string source)
     {
         var seq = Interlocked.Increment(ref _inspectorDetailsSeq);
+        var prevCts = Interlocked.Exchange(ref _inspectorDetailsCts, null);
+        try { prevCts?.Cancel(); } catch { }
+        try { prevCts?.Dispose(); } catch { }
+
         var localDetails = TryBuildLocalUnmanagedWingetDetails(manager, id, name, source);
         if (localDetails is not null)
         {
@@ -2721,6 +2737,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             });
             return;
         }
+
+        var detailsCts = new CancellationTokenSource();
+        var replaced = Interlocked.Exchange(ref _inspectorDetailsCts, detailsCts);
+        if (replaced is not null)
+        {
+            try { replaced.Cancel(); } catch { }
+            try { replaced.Dispose(); } catch { }
+        }
+        var detCt = detailsCts.Token;
 
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
@@ -2737,8 +2762,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         try
         {
-            var det = await PackageManagerHubService.GetPackageDetailsAsync(manager, id, source, OutputDirPath).ConfigureAwait(false);
-            if (seq != Volatile.Read(ref _inspectorDetailsSeq)) return;
+            var det = await PackageManagerHubService.GetPackageDetailsAsync(manager, id, source, OutputDirPath, detCt).ConfigureAwait(false);
+            if (seq != Volatile.Read(ref _inspectorDetailsSeq) || detCt.IsCancellationRequested) return;
             if (string.IsNullOrWhiteSpace(det.Name)) det.Name = name;
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -2747,6 +2772,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     SelectedPackageDetails = det;
                 }
             });
+        }
+        catch (OperationCanceledException)
+        {
+            // Dibatalkan karena pengguna berpindah item atau memulai instalasi/update Winget.
         }
         catch (Exception ex)
         {
@@ -2768,6 +2797,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _inspectorDetailsCts, null, detailsCts), detailsCts))
+            {
+                try { detailsCts.Dispose(); } catch { }
+            }
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (seq == Volatile.Read(ref _inspectorDetailsSeq))
@@ -4936,6 +4969,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var searchCts = Interlocked.Exchange(ref _searchCts, null);
         try { searchCts?.Cancel(); } catch { }
         try { searchCts?.Dispose(); } catch { }
+
+        CancelPendingInspectorDetails();
 
         lock (_queueLock)
         {

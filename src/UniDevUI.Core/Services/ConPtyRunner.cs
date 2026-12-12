@@ -19,11 +19,15 @@ public static partial class ConPtyRunner
 {
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const uint CreateUnicodeEnvironment = 0x00000400;
-    private const uint StartfUseStdHandles = 0x00000100;
     private const uint StartfUseShowWindow = 0x00000001;
+    private const uint PipeBufferBytes = 65536;
+    private const int ReadBufferBytes = 16384;
+    private const int MaxPendingCharsWithoutBreak = 4096;
+    private const double ProgressThrottleSeconds = 0.15;
     private const ushort SwHide = 0;
     private const uint Infinite = 0xFFFFFFFF;
     private static readonly nint ProcThreadAttributePseudoConsole = 0x00020016;
+    private static readonly byte[] CursorPosReplyBytes = Encoding.ASCII.GetBytes("\x1b[1;1R");
 
     [GeneratedRegex(@"\x1b\[[0-9;]*[HfGKJ]")]
     private static partial Regex VtFrameBreakRegex();
@@ -86,6 +90,99 @@ public static partial class ConPtyRunner
             }
         }
         return output;
+    }
+
+    /// <summary>
+    /// Extracts all complete console frames from a ConPTY stream buffer.
+    /// Flushes immediately on CR/LF as well as VT cursor-positioning / erase breaks
+    /// so ConPTY progress bars that redraw without CR/LF never stall in O(N^2) buffering.
+    /// </summary>
+    public static string ExtractReadyConsoleChunk(StringBuilder pending)
+    {
+        if (pending.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var chunk = pending.ToString();
+        var splitEnd = -1;
+
+        var lastLineBreak = chunk.LastIndexOfAny(['\r', '\n']);
+        if (lastLineBreak >= 0)
+        {
+            splitEnd = lastLineBreak + 1;
+        }
+
+        // ConPTY Windows 11 sering menggambar ulang progress bar winget memakai VT cursor/erase (\x1b[...H/G/K/J) tanpa CR/LF.
+        var vtMatches = VtFrameBreakRegex().Matches(chunk);
+        if (vtMatches.Count > 0)
+        {
+            var lastVt = vtMatches[^1];
+            var vtEnd = lastVt.Index + lastVt.Length;
+            if (vtEnd > splitEnd)
+            {
+                splitEnd = vtEnd;
+            }
+        }
+
+        if (splitEnd <= 0)
+        {
+            if (chunk.Length < MaxPendingCharsWithoutBreak)
+            {
+                return string.Empty;
+            }
+
+            // Batasi ukuran buffer bila output panjang tidak mengandung CR/LF atau VT break, tanpa memotong ESC sequence di ekor.
+            splitEnd = FindSafeEscapeSplitEnd(chunk);
+            if (splitEnd <= 0)
+            {
+                return string.Empty;
+            }
+        }
+
+        var ready = chunk[..splitEnd];
+        pending.Clear();
+        if (splitEnd < chunk.Length)
+        {
+            pending.Append(chunk, splitEnd, chunk.Length - splitEnd);
+        }
+        return ready;
+    }
+
+    private static int FindSafeEscapeSplitEnd(string chunk)
+    {
+        var scanStart = Math.Max(0, chunk.Length - 32);
+        var lastEsc = chunk.LastIndexOf('\x1b');
+        if (lastEsc >= scanStart)
+        {
+            var hasTerminator = false;
+            for (var i = lastEsc + 1; i < chunk.Length; i++)
+            {
+                var c = chunk[i];
+                if (i > lastEsc + 1 && c >= '@' && c <= '~')
+                {
+                    hasTerminator = true;
+                    break;
+                }
+            }
+            if (!hasTerminator)
+            {
+                return lastEsc;
+            }
+        }
+        return chunk.Length;
+    }
+
+    public static bool ShouldEmitThrottledProgress(
+        double nowSec,
+        double lastPushSec,
+        double percent,
+        long downloaded,
+        long total,
+        double minIntervalSec = ProgressThrottleSeconds)
+    {
+        var isComplete = percent >= 99.99 || (total > 0 && downloaded >= total);
+        return lastPushSec < 0 || isComplete || (nowSec - lastPushSec) >= minIntervalSec;
     }
 
     public static (long Downloaded, long Total, double Percent, bool Ok) ParseWingetProgressLine(string? line)
@@ -227,11 +324,11 @@ public static partial class ConPtyRunner
 
         try
         {
-            if (!CreatePipe(out inRead, out inWrite, 0, 0))
+            if (!CreatePipe(out inRead, out inWrite, 0, PipeBufferBytes))
             {
                 throw new ConPtyLaunchException($"CreatePipe(in) failed: {Marshal.GetLastWin32Error()}");
             }
-            if (!CreatePipe(out outRead, out outWrite, 0, 0))
+            if (!CreatePipe(out outRead, out outWrite, 0, PipeBufferBytes))
             {
                 throw new ConPtyLaunchException($"CreatePipe(out) failed: {Marshal.GetLastWin32Error()}");
             }
@@ -273,7 +370,8 @@ public static partial class ConPtyRunner
                 StartupInfo = new StartupInfo
                 {
                     cb = Marshal.SizeOf<StartupInfoEx>(),
-                    dwFlags = StartfUseStdHandles | StartfUseShowWindow,
+                    // Jangan pasang STARTF_USESTDHANDLES saat memakai PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE dengan handle std null.
+                    dwFlags = StartfUseShowWindow,
                     wShowWindow = SwHide,
                 },
                 lpAttributeList = attrList,
@@ -327,62 +425,77 @@ public static partial class ConPtyRunner
                 return -1;
             }, CancellationToken.None);
 
+            void ReplyCursorPositionQuery()
+            {
+                lock (handleLock)
+                {
+                    if (inWrite != 0)
+                    {
+                        WriteFile(inWrite, CursorPosReplyBytes, (uint)CursorPosReplyBytes.Length, out _, 0);
+                    }
+                }
+            }
+
             var safeOut = new SafeFileHandle(Interlocked.Exchange(ref outRead, 0), ownsHandle: true);
             var readerTask = Task.Run(() =>
             {
                 using (safeOut)
                 {
-                using var fs = new FileStream(safeOut, FileAccess.Read, 4096, isAsync: false);
-                var state = new WingetStreamState(detailPrefix, knownTotal, log, onProgress);
-                var buf = new byte[4096];
-                var pending = new StringBuilder();
-                var decoder = Encoding.UTF8.GetDecoder();
-                var charBuf = new char[4096];
+                    using var fs = new FileStream(safeOut, FileAccess.Read, ReadBufferBytes, isAsync: false);
+                    var state = new WingetStreamState(detailPrefix, knownTotal, log, onProgress);
+                    var buf = new byte[ReadBufferBytes];
+                    var pending = new StringBuilder(ReadBufferBytes);
+                    var decoder = Encoding.UTF8.GetDecoder();
+                    var charBuf = new char[ReadBufferBytes];
+                    var dsrTail = string.Empty;
 
-                while (!timeoutCts.IsCancellationRequested)
-                {
-                    int read;
-                    try
+                    while (!timeoutCts.IsCancellationRequested)
                     {
-                        read = fs.Read(buf, 0, buf.Length);
-                    }
-                    catch (Exception ex) when (ex is IOException or ObjectDisposedException && timeoutCts.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    if (read <= 0)
-                    {
-                        break;
-                    }
-                    var chars = decoder.GetChars(buf, 0, read, charBuf, 0);
-                    if (chars > 0)
-                    {
-                        pending.Append(charBuf, 0, chars);
-                        var chunk = pending.ToString();
-                        var lastBreak = chunk.LastIndexOfAny(['\r', '\n']);
-                        if (lastBreak >= 0)
+                        int read;
+                        try
                         {
-                            var ready = chunk[..(lastBreak + 1)];
-                            pending.Clear();
-                            if (lastBreak + 1 < chunk.Length)
+                            read = fs.Read(buf, 0, buf.Length);
+                        }
+                        catch (Exception ex) when (ex is IOException or ObjectDisposedException && timeoutCts.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+                        var chars = decoder.GetChars(buf, 0, read, charBuf, 0);
+                        if (chars > 0)
+                        {
+                            var slice = new string(charBuf, 0, chars);
+                            var probe = dsrTail.Length > 0 ? dsrTail + slice : slice;
+                            // Balas query posisi kursor VT (\x1b[6n) agar conhost tidak menunggu timeout di awal sesi ConPTY.
+                            if (probe.Contains("\x1b[6n", StringComparison.Ordinal) ||
+                                probe.Contains("\x1b[?6n", StringComparison.Ordinal))
                             {
-                                pending.Append(chunk[(lastBreak + 1)..]);
+                                ReplyCursorPositionQuery();
                             }
-                            foreach (var frame in SplitConsoleFrames(ready))
+                            dsrTail = slice.Length >= 5 ? slice[^5..] : probe[^Math.Min(5, probe.Length)..];
+
+                            pending.Append(charBuf, 0, chars);
+                            var ready = ExtractReadyConsoleChunk(pending);
+                            if (ready.Length > 0)
                             {
-                                state.HandleLine(frame);
+                                foreach (var frame in SplitConsoleFrames(ready))
+                                {
+                                    state.HandleLine(frame);
+                                }
                             }
                         }
                     }
-                }
 
-                if (pending.Length > 0 && !timeoutCts.IsCancellationRequested)
-                {
-                    foreach (var frame in SplitConsoleFrames(pending.ToString()))
+                    if (pending.Length > 0 && !timeoutCts.IsCancellationRequested)
                     {
-                        state.HandleLine(frame);
+                        foreach (var frame in SplitConsoleFrames(pending.ToString()))
+                        {
+                            state.HandleLine(frame);
+                        }
                     }
-                }
                 }
             }, CancellationToken.None);
 
@@ -434,6 +547,7 @@ public static partial class ConPtyRunner
         private double _startSec = -1;
         private long _firstBytes;
         private double _lastEmitSec;
+        private double _lastProgressPushSec = -1;
         private long _lastBytes;
         private double _lastSpeed;
 
@@ -490,13 +604,18 @@ public static partial class ConPtyRunner
                         }
                     }
 
-                    onProgress(new ProgressEvent(
-                        Stage: "download",
-                        Percent: pct,
-                        Downloaded: dl,
-                        Total: tot > 0 ? tot : -1,
-                        SpeedBps: _lastSpeed,
-                        Detail: detailPrefix));
+                    // Throttle pembaruan progres UI per 150 ms agar UI thread tidak dibanjiri frame ConPTY.
+                    if (ShouldEmitThrottledProgress(nowSec, _lastProgressPushSec, pct, dl, tot))
+                    {
+                        _lastProgressPushSec = nowSec;
+                        onProgress(new ProgressEvent(
+                            Stage: "download",
+                            Percent: pct,
+                            Downloaded: dl,
+                            Total: tot > 0 ? tot : -1,
+                            SpeedBps: _lastSpeed,
+                            Detail: detailPrefix));
+                    }
                 }
                 return;
             }
@@ -510,6 +629,7 @@ public static partial class ConPtyRunner
                 (line.Contains("starting package install", StringComparison.OrdinalIgnoreCase) ||
                  line.Contains("successfully verified installer hash", StringComparison.OrdinalIgnoreCase)))
             {
+                _lastProgressPushSec = -1;
                 onProgress(new ProgressEvent("install", -1, Detail: detailPrefix));
             }
 
@@ -680,4 +800,12 @@ public static partial class ConPtyRunner
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(nint hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool WriteFile(
+        nint hFile,
+        byte[] lpBuffer,
+        uint nNumberOfBytesToWrite,
+        out uint lpNumberOfBytesWritten,
+        nint lpOverlapped);
 }

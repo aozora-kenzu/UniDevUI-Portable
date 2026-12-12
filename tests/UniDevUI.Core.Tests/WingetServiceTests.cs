@@ -332,4 +332,44 @@ public sealed class WingetServiceTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void ConPtyChunkExtractorFlushesVtProgressFramesWithoutCrLfAndThrottlesUpdates()
+    {
+        // Simulasi output ConPTY Windows 11 yang menggambar ulang progress bar lewat VT sequence tanpa CR/LF
+        var pending = new System.Text.StringBuilder();
+        pending.Append("\x1b[5;1H███  15.0 MB / 396 MB\x1b[K");
+
+        var ready1 = ConPtyRunner.ExtractReadyConsoleChunk(pending);
+        Assert.Equal(0, pending.Length);
+        var frames1 = ConPtyRunner.SplitConsoleFrames(ready1);
+        Assert.Single(frames1);
+        var (dl1, tot1, pct1, ok1) = ConPtyRunner.ParseWingetProgressLine(frames1[0]);
+        Assert.True(ok1);
+        Assert.True(dl1 > 0 && tot1 > dl1 && pct1 > 0);
+
+        // Simulasi frame kedua dengan VT cursor positioning di awal dan teks tanpa trailing \x1b[K
+        pending.Append("\x1b[5;1H███  20.0 MB / 396 MB");
+        _ = ConPtyRunner.ExtractReadyConsoleChunk(pending);
+        Assert.Contains("20.0 MB / 396 MB", pending.ToString());
+
+        // Saat frame berikutnya masuk, frame sebelumnya langsung ter-flush tanpa menumpuk
+        pending.Append("\x1b[5;1H███  45.0 MB / 396 MB\x1b[K");
+        var ready2 = ConPtyRunner.ExtractReadyConsoleChunk(pending);
+        Assert.Equal(0, pending.Length);
+        var frames2 = ConPtyRunner.SplitConsoleFrames(ready2);
+        Assert.Equal(2, frames2.Count);
+
+        // Simulasi output sangat panjang tanpa CR/LF/VT break tidak boleh memotong ESC sequence di ekor
+        pending.Append(new string('A', 4200) + "\x1b[5;");
+        var ready3 = ConPtyRunner.ExtractReadyConsoleChunk(pending);
+        Assert.Equal(4200, ready3.Length);
+        Assert.Equal("\x1b[5;", pending.ToString());
+
+        // Verifikasi throttle progres 150 ms: frame pertama dan selesai selalu lewat, jeda < 150 ms ditahan
+        Assert.True(ConPtyRunner.ShouldEmitThrottledProgress(nowSec: 0.05, lastPushSec: -1, percent: 5, downloaded: 50, total: 1000));
+        Assert.False(ConPtyRunner.ShouldEmitThrottledProgress(nowSec: 0.12, lastPushSec: 0.05, percent: 10, downloaded: 100, total: 1000));
+        Assert.True(ConPtyRunner.ShouldEmitThrottledProgress(nowSec: 0.21, lastPushSec: 0.05, percent: 20, downloaded: 200, total: 1000));
+        Assert.True(ConPtyRunner.ShouldEmitThrottledProgress(nowSec: 0.22, lastPushSec: 0.21, percent: 100, downloaded: 1000, total: 1000));
+    }
 }
