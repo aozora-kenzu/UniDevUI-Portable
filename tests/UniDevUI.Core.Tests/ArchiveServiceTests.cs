@@ -308,4 +308,51 @@ public sealed class ArchiveServiceTests
             ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
         }
     }
+
+    [Fact]
+    public async Task InstallPackageFailsCleanlyWithoutSplittingExistingDirWhenFileIsLocked()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-lock-");
+        try
+        {
+            var baseDir = Path.Combine(tempDir.FullName, "apps");
+            var targetDir = Path.Combine(baseDir, "node", "24.0.0");
+            Directory.CreateDirectory(targetDir);
+            var lockedExe = Path.Combine(targetDir, "node.exe");
+            var siblingFile = Path.Combine(targetDir, "README.txt");
+            File.WriteAllText(lockedExe, "LOCKED-V1");
+            File.WriteAllText(siblingFile, "SIBLING-V1");
+
+            var newZip = Path.Combine(tempDir.FullName, "node-v24-new.zip");
+            using (var fs = File.Create(newZip))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var e = zip.CreateEntry("node/node.exe");
+                using var es = e.Open();
+                es.Write("NEW-V2"u8);
+            }
+
+            // Kunci file di folder instalasi lama agar rename atomik gagal bersih
+            using (var lockStream = new FileStream(lockedExe, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Assert.ThrowsAsync<IOException>(async () =>
+                    await ArchiveService.InstallPackageAsync(newZip, baseDir, "node", "24.0.0", null, null));
+            }
+
+            // Pastikan seluruh folder instalasi lama tetap utuh di lokasi semula
+            Assert.True(File.Exists(lockedExe));
+            Assert.True(File.Exists(siblingFile));
+            Assert.Equal("LOCKED-V1", File.ReadAllText(lockedExe));
+            Assert.Equal("SIBLING-V1", File.ReadAllText(siblingFile));
+        }
+        finally
+        {
+            ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
+        }
+    }
 }

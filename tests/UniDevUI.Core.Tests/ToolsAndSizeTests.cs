@@ -88,6 +88,29 @@ public sealed class ToolsAndSizeTests
         Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("fatal: not a git repository (or any of the parent directories): .git"));
         Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("go: cannot find main module"));
         Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("Failed to download package metadata"));
+        // Error dan warning yang diawali kata kerja progres (Installing/Downloading/Updating) tidak boleh lolos sebagai STDOUT
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("Installing package foo failed: access is denied"));
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("Downloading package archive: could not resolve host"));
+        Assert.Equal("ERROR", ToolsService.ClassifyStderrLogLevel("Updating index error: ECONNREFUSED"));
+        Assert.Equal("WARN", ToolsService.ClassifyStderrLogLevel("Downloading package warning: deprecated mirror"));
+    }
+
+    [Fact]
+    public void BuildCmdBatchArgumentsSafelyQuotesSpacesAndRejectsControlChars()
+    {
+        var cmdArgs = ToolsService.BuildCmdBatchArguments(
+            @"C:\Program Files\nodejs\npm.cmd",
+            ["install", "-g", "my pkg", @"--prefix=C:\My Tools\npm"]);
+
+        Assert.StartsWith("/d /s /c \"\"C:\\Program Files\\nodejs\\npm.cmd\"", cmdArgs);
+        Assert.EndsWith("\"", cmdArgs);
+        Assert.Contains("\"my pkg\"", cmdArgs);
+        Assert.Contains("\"--prefix=C:\\My Tools\\npm\"", cmdArgs);
+
+        Assert.Throws<ArgumentException>(() =>
+            ToolsService.BuildCmdBatchArguments("npm.cmd\r\necho pwn", ["install"]));
+        Assert.Throws<ArgumentException>(() =>
+            ToolsService.BuildCmdBatchArguments("npm.cmd", ["install", "foo\nbar"]));
     }
 
     [Fact]

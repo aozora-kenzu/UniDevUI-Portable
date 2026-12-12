@@ -2139,8 +2139,7 @@ public static partial class PackageManagerHubService
         if (isBatch)
         {
             si.FileName = "cmd.exe";
-            var joined = string.Join(' ', args.Select(a => a.IndexOfAny([' ', '\t', '"']) >= 0 ? $"\"{a.Replace("\"", "\\\"")}\"" : a));
-            si.Arguments = string.IsNullOrEmpty(joined) ? $"/d /c \"\"{exe}\"\"" : $"/d /c \"\"{exe}\" {joined}\"";
+            si.Arguments = ToolsService.BuildCmdBatchArguments(exe, args);
         }
         else
         {

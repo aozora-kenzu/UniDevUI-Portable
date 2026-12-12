@@ -187,6 +187,10 @@ jobs:
           [System.IO.File]::WriteAllText('RELEASE_NOTES.md', $bodyText, $utf8NoBom)
 
           "headline=$headline" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
+          $perVersionChangelog = "CHANGELOG_$tag.md"
+          if (Test-Path -LiteralPath $perVersionChangelog) {
+            "changelog_file=$perVersionChangelog" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
+          }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -199,6 +203,7 @@ jobs:
             dist/win-x64/UniDevUI.exe.sha256
             ${{ steps.publish.outputs.zip_path }}
             dist/win-x64/SHA256SUMS.txt
+            ${{ steps.changelog.outputs.changelog_file }}
           draft: false
           prerelease: false
           generate_release_notes: false

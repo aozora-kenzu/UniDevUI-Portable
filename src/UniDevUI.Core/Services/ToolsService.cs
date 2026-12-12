@@ -1702,44 +1702,7 @@ public static partial class ToolsService
 
         var lower = cleaned.ToLowerInvariant();
 
-        // 1. Known benign progress / informational prefixes written to stderr by Go, Cargo, Rustup, Git, uv, npm, etc.
-        string[] benignPrefixes =
-        [
-            "go: downloading ",
-            "go: finding ",
-            "go: added ",
-            "go: upgraded ",
-            "go: downgraded ",
-            "downloading ",
-            "downloaded ",
-            "compiling ",
-            "checking ",
-            "updating ",
-            "installing ",
-            "installed ",
-            "fetching ",
-            "fetched ",
-            "resolving ",
-            "resolved ",
-            "prepared ",
-            "cloning ",
-            "receiving ",
-            "unpacking ",
-            "extracting ",
-            "finished ",
-            "npm notice",
-            "info:",
-            "notice:",
-        ];
-        foreach (var prefix in benignPrefixes)
-        {
-            if (lower.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                return "STDOUT";
-            }
-        }
-
-        // 2. Clear error markers -> ERROR (red)
+        // 1. Cek penanda error terlebih dahulu agar pesan seperti "Installing ... failed: access is denied" tidak lolos sebagai STDOUT.
         string[] errorPrefixes =
         [
             "error:",
@@ -1806,7 +1769,7 @@ public static partial class ToolsService
             }
         }
 
-        // 3. Clear warning markers -> WARN (amber)
+        // 2. Cek penanda warning -> WARN (amber)
         string[] warnPrefixes =
         [
             "warn:",
@@ -1833,7 +1796,7 @@ public static partial class ToolsService
             return "WARN";
         }
 
-        // 4. Default stderr lines without error/warning markers are treated as neutral CLI output.
+        // 3. Baris progres/informasi standar pada stderr (Go, Cargo, Rustup, Git, uv, npm) -> STDOUT (netral)
         return "STDOUT";
     }
 
@@ -1917,6 +1880,47 @@ public static partial class ToolsService
         }
     }
 
+    /// <summary>
+    /// Builds a cmd.exe /d /s /c command string that safely preserves quoted executable paths
+    /// and quoted arguments containing spaces on Windows.
+    /// </summary>
+    public static string BuildCmdBatchArguments(string exe, IReadOnlyList<string> args)
+    {
+        if (string.IsNullOrWhiteSpace(exe) || exe.IndexOfAny(['\r', '\n', '\0']) >= 0)
+        {
+            throw new ArgumentException("Invalid batch executable path.", nameof(exe));
+        }
+
+        var sb = new StringBuilder("/d /s /c \"");
+        sb.Append('"').Append(exe.Replace("\"", "\\\"")).Append('"');
+
+        foreach (var rawArg in args)
+        {
+            var arg = rawArg ?? string.Empty;
+            if (arg.IndexOfAny(['\r', '\n', '\0']) >= 0)
+            {
+                throw new ArgumentException("Batch argument contains illegal control characters.", nameof(args));
+            }
+
+            sb.Append(' ');
+            if (arg.Length == 0)
+            {
+                sb.Append("\"\"");
+            }
+            else if (arg.IndexOfAny([' ', '\t', '"', '&', '|', '<', '>', '^', '(', ')']) >= 0)
+            {
+                sb.Append('"').Append(arg.Replace("\"", "\\\"")).Append('"');
+            }
+            else
+            {
+                sb.Append(arg);
+            }
+        }
+
+        sb.Append('"');
+        return sb.ToString();
+    }
+
     private static ProcessStartInfo BuildStartInfo(string exe, IReadOnlyList<string> args, string? mergedPath, bool redirect)
     {
         var si = new ProcessStartInfo
@@ -1937,13 +1941,7 @@ public static partial class ToolsService
         if (isBatch)
         {
             si.FileName = "cmd.exe";
-            si.ArgumentList.Add("/d");
-            si.ArgumentList.Add("/c");
-            si.ArgumentList.Add(exe);
-            foreach (var a in args)
-            {
-                si.ArgumentList.Add(a);
-            }
+            si.Arguments = BuildCmdBatchArguments(exe, args);
         }
         else
         {

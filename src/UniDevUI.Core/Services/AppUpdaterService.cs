@@ -331,54 +331,9 @@ public static class AppUpdaterService
 
             var pid = Environment.ProcessId;
             var scriptPath = Path.Combine(Path.GetTempPath(), $"unidevui_apply_update_{pid}.ps1");
-            var psScript = new StringBuilder();
-            psScript.AppendLine("$ErrorActionPreference = 'Stop'");
-            psScript.AppendLine($"$targetPid = {pid}");
-            psScript.AppendLine($"$currentExe = '{EscapeSingleQuotes(currentExePath)}'");
-            psScript.AppendLine($"$stagedExe = '{EscapeSingleQuotes(stagedExePath)}'");
-            psScript.AppendLine($"$backupExe = '{EscapeSingleQuotes(currentExePath + ".bak")}'");
-            psScript.AppendLine($"$workDir = '{EscapeSingleQuotes(exeDir)}'");
-            psScript.AppendLine("for ($i = 0; $i -lt 120; $i++) {");
-            psScript.AppendLine("    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
-            psScript.AppendLine("    Start-Sleep -Milliseconds 250");
-            psScript.AppendLine("}");
-            psScript.AppendLine("Start-Sleep -Milliseconds 300");
-            psScript.AppendLine("$updated = $false");
-            psScript.AppendLine("$lastError = ''");
-            psScript.AppendLine("for ($attempt = 0; $attempt -lt 10; $attempt++) {");
-            psScript.AppendLine("    try {");
-            psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
-            psScript.AppendLine("        if (Test-Path $currentExe) { Move-Item -LiteralPath $currentExe -Destination $backupExe -Force }");
-            psScript.AppendLine("        Move-Item -LiteralPath $stagedExe -Destination $currentExe -Force");
-            psScript.AppendLine("        $selfTest = Start-Process -FilePath $currentExe -ArgumentList '--self-test' -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden");
-            psScript.AppendLine("        if ($selfTest.ExitCode -ne 0) { throw \"New binary failed self-test with exit code $($selfTest.ExitCode)\" }");
-            psScript.AppendLine("        $launched = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru");
-            psScript.AppendLine("        Start-Sleep -Seconds 2");
-            psScript.AppendLine("        if ($launched.HasExited -and $launched.ExitCode -ne 0) { throw \"New binary exited unexpectedly with code $($launched.ExitCode)\" }");
-            psScript.AppendLine("        if (Test-Path $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
-            psScript.AppendLine("        $updated = $true");
-            psScript.AppendLine("        break");
-            psScript.AppendLine("    } catch {");
-            psScript.AppendLine("        $lastError = $_.Exception.Message");
-            psScript.AppendLine("        if (Test-Path $backupExe) {");
-            psScript.AppendLine("            if (Test-Path $currentExe) { Remove-Item -LiteralPath $currentExe -Force -ErrorAction SilentlyContinue }");
-            psScript.AppendLine("            Move-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue");
-            psScript.AppendLine("        }");
-            psScript.AppendLine("        Start-Sleep -Milliseconds 350");
-            psScript.AppendLine("    }");
-            psScript.AppendLine("}");
-            psScript.AppendLine("if (-not $updated) {");
-            psScript.AppendLine("    try {");
-            psScript.AppendLine("        $dataDir = Join-Path $workDir 'data'");
-            psScript.AppendLine("        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null");
-            psScript.AppendLine("        $errFile = Join-Path $dataDir 'update_error.log'");
-            psScript.AppendLine("        \"[$(Get-Date -Format 'o')] Update failed and rolled back: $lastError\" | Add-Content -LiteralPath $errFile -Encoding UTF8");
-            psScript.AppendLine("    } catch {}");
-            psScript.AppendLine("    if (Test-Path $currentExe) { Start-Process -FilePath $currentExe -WorkingDirectory $workDir }");
-            psScript.AppendLine("}");
-            psScript.AppendLine($"Remove-Item -LiteralPath '{EscapeSingleQuotes(scriptPath)}' -Force -ErrorAction SilentlyContinue");
+            var psScript = BuildUpdateApplyScript(pid, currentExePath, stagedExePath, currentExePath + ".bak", exeDir, scriptPath);
 
-            File.WriteAllText(scriptPath, psScript.ToString(), new UTF8Encoding(false));
+            File.WriteAllText(scriptPath, psScript, new UTF8Encoding(false));
 
             var psi = new ProcessStartInfo
             {
@@ -394,7 +349,9 @@ public static class AppUpdaterService
             psi.ArgumentList.Add("-File");
             psi.ArgumentList.Add(scriptPath);
 
-            Process.Start(psi);
+            var proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to launch PowerShell updater process.");
+            proc.Dispose();
             scriptLaunched = true;
             log?.Invoke("OK",
                 $"Update v{info.LatestVersion} staged. Restarting UniDevUI...",
@@ -423,6 +380,65 @@ public static class AppUpdaterService
                 catch { }
             }
         }
+    }
+
+    public static string BuildUpdateApplyScript(
+        int pid,
+        string currentExePath,
+        string stagedExePath,
+        string backupExePath,
+        string workDir,
+        string scriptPath)
+    {
+        var psScript = new StringBuilder();
+        psScript.AppendLine("$ErrorActionPreference = 'Stop'");
+        psScript.AppendLine($"$targetPid = {pid}");
+        psScript.AppendLine($"$currentExe = '{EscapeSingleQuotes(currentExePath)}'");
+        psScript.AppendLine($"$stagedExe = '{EscapeSingleQuotes(stagedExePath)}'");
+        psScript.AppendLine($"$backupExe = '{EscapeSingleQuotes(backupExePath)}'");
+        psScript.AppendLine($"$workDir = '{EscapeSingleQuotes(workDir)}'");
+        psScript.AppendLine("for ($i = 0; $i -lt 120; $i++) {");
+        psScript.AppendLine("    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
+        psScript.AppendLine("    Start-Sleep -Milliseconds 250");
+        psScript.AppendLine("}");
+        psScript.AppendLine("Start-Sleep -Milliseconds 300");
+        psScript.AppendLine("$updated = $false");
+        psScript.AppendLine("$lastError = ''");
+        psScript.AppendLine("for ($attempt = 0; $attempt -lt 10; $attempt++) {");
+        psScript.AppendLine("    try {");
+        psScript.AppendLine("        if (Test-Path -LiteralPath $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("        if (Test-Path -LiteralPath $currentExe) { Move-Item -LiteralPath $currentExe -Destination $backupExe -Force }");
+        psScript.AppendLine("        Copy-Item -LiteralPath $stagedExe -Destination $currentExe -Force");
+        psScript.AppendLine("        $selfTest = Start-Process -FilePath $currentExe -ArgumentList '--self-test' -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden");
+        psScript.AppendLine("        if ($selfTest.ExitCode -ne 0) { throw \"New binary failed self-test with exit code $($selfTest.ExitCode)\" }");
+        psScript.AppendLine("        $launched = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru");
+        psScript.AppendLine("        Start-Sleep -Seconds 2");
+        psScript.AppendLine("        if ($launched.HasExited -and $launched.ExitCode -ne 0) { throw \"New binary exited unexpectedly with code $($launched.ExitCode)\" }");
+        psScript.AppendLine("        if (Test-Path -LiteralPath $backupExe) { Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("        if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("        $updated = $true");
+        psScript.AppendLine("        break");
+        psScript.AppendLine("    } catch {");
+        psScript.AppendLine("        $lastError = $_.Exception.Message");
+        psScript.AppendLine("        if (Test-Path -LiteralPath $backupExe) {");
+        psScript.AppendLine("            if (Test-Path -LiteralPath $currentExe) { Remove-Item -LiteralPath $currentExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("            Move-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue");
+        psScript.AppendLine("        }");
+        psScript.AppendLine("        Start-Sleep -Milliseconds 350");
+        psScript.AppendLine("    }");
+        psScript.AppendLine("}");
+        psScript.AppendLine("if (-not $updated) {");
+        psScript.AppendLine("    if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }");
+        psScript.AppendLine("    try {");
+        psScript.AppendLine("        $dataDir = Join-Path $workDir 'data'");
+        psScript.AppendLine("        New-Item -ItemType Directory -Path $dataDir -Force | Out-Null");
+        psScript.AppendLine("        $errFile = Join-Path $dataDir 'update_error.log'");
+        psScript.AppendLine("        \"[$(Get-Date -Format 'o')] Update failed and rolled back: $lastError\" | Add-Content -LiteralPath $errFile -Encoding UTF8");
+        psScript.AppendLine("    } catch {}");
+        psScript.AppendLine("    if (Test-Path -LiteralPath $currentExe) { Start-Process -FilePath $currentExe -WorkingDirectory $workDir }");
+        psScript.AppendLine("}");
+        psScript.AppendLine($"Remove-Item -LiteralPath '{EscapeSingleQuotes(scriptPath)}' -Force -ErrorAction SilentlyContinue");
+        return psScript.ToString();
     }
 
     private static void ValidatePeExecutable(string exePath)

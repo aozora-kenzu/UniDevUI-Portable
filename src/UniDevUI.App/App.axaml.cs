@@ -21,6 +21,7 @@ public sealed class App : Application
     private NativeMenuItem? _trayQuitItem;
     private int _lastTrayUpdateCount;
     private WindowIcon? _baseTrayIcon;
+    private WindowIcon? _badgedTrayIcon;
     private byte[]? _baseTrayPngBytes;
     private MainWindow? _mainWindow;
     private MainWindowViewModel? _vm;
@@ -170,6 +171,52 @@ public sealed class App : Application
         if (_trayIcon is not null) _trayIcon.ToolTipText = l.FormatTrayUpdatesTooltip(_lastTrayUpdateCount);
     }
 
+    private WindowIcon? GetOrCreateBadgedTrayIcon()
+    {
+        if (_badgedTrayIcon is not null)
+        {
+            return _badgedTrayIcon;
+        }
+        if (_baseTrayPngBytes is null)
+        {
+            return _baseTrayIcon;
+        }
+
+        // Buat ikon tray ber-badge satu kali saja dan simpan di cache agar tidak realokasi tiap kali jumlah update berubah.
+        using var baseSk = SKBitmap.Decode(_baseTrayPngBytes);
+        if (baseSk is null)
+        {
+            return _baseTrayIcon;
+        }
+
+        using var surfaceBitmap = new SKBitmap(32, 32, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(surfaceBitmap);
+        canvas.Clear(SKColors.Transparent);
+        canvas.DrawBitmap(baseSk, new SKRect(0, 0, 32, 32));
+
+        // Halo gelap + titik amber di kanan bawah
+        using (var halo = new SKPaint { Color = new SKColor(17, 19, 23, 255), IsAntialias = true })
+        {
+            canvas.DrawCircle(24, 24, 7.5f, halo);
+        }
+        using (var dot = new SKPaint { Color = new SKColor(245, 158, 11, 255), IsAntialias = true })
+        {
+            canvas.DrawCircle(24, 24, 5.5f, dot);
+        }
+        canvas.Flush();
+
+        using var skImg = SKImage.FromBitmap(surfaceBitmap);
+        using var encoded = skImg.Encode(SKEncodedImageFormat.Png, 100);
+        if (encoded is null)
+        {
+            return _baseTrayIcon;
+        }
+
+        using var badgedMs = new MemoryStream(encoded.ToArray(), writable: false);
+        _badgedTrayIcon = new WindowIcon(badgedMs);
+        return _badgedTrayIcon;
+    }
+
     private void UpdateTrayUpdateBadge(int totalUpdates, string summary, bool sendDesktopNotification)
     {
         _lastTrayUpdateCount = totalUpdates;
@@ -180,34 +227,12 @@ public sealed class App : Application
         {
             try
             {
-                if (totalUpdates > 0 && _baseTrayPngBytes is not null)
+                if (totalUpdates > 0)
                 {
-                    using var baseSk = SKBitmap.Decode(_baseTrayPngBytes);
-                    if (baseSk is not null)
+                    var badgedIcon = GetOrCreateBadgedTrayIcon();
+                    if (badgedIcon is not null)
                     {
-                        using var surfaceBitmap = new SKBitmap(32, 32, SKColorType.Bgra8888, SKAlphaType.Premul);
-                        using var canvas = new SKCanvas(surfaceBitmap);
-                        canvas.Clear(SKColors.Transparent);
-                        canvas.DrawBitmap(baseSk, new SKRect(0, 0, 32, 32));
-
-                        // Crisp dark halo + amber notification badge at bottom-right
-                        using (var halo = new SKPaint { Color = new SKColor(17, 19, 23, 255), IsAntialias = true })
-                        {
-                            canvas.DrawCircle(24, 24, 7.5f, halo);
-                        }
-                        using (var dot = new SKPaint { Color = new SKColor(245, 158, 11, 255), IsAntialias = true })
-                        {
-                            canvas.DrawCircle(24, 24, 5.5f, dot);
-                        }
-                        canvas.Flush();
-
-                        using var skImg = SKImage.FromBitmap(surfaceBitmap);
-                        using var encoded = skImg.Encode(SKEncodedImageFormat.Png, 100);
-                        if (encoded is not null)
-                        {
-                            using var badgedMs = new MemoryStream(encoded.ToArray(), writable: false);
-                            _trayIcon.Icon = new WindowIcon(badgedMs);
-                        }
+                        _trayIcon.Icon = badgedIcon;
                     }
                     _trayIcon.ToolTipText = tooltipText;
                 }

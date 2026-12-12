@@ -12,10 +12,20 @@ namespace UniDevUI.App.Services;
 public sealed class AppIconCacheService
 {
     private const int MaxIconBytes = 1024 * 1024;
-    private const int MaxMemCacheEntries = 512;
+    private const int MaxMemCacheEntries = 1024;
+    private const int IconifyOfflineFailureThreshold = 2;
+    private static readonly TimeSpan IconifyCooldownDuration = TimeSpan.FromSeconds(60);
     private static readonly HttpClient Http = CreateHttpClient();
 
-    private readonly ConcurrentDictionary<string, Bitmap?> _memCache = new(StringComparer.OrdinalIgnoreCase);
+    private sealed class CacheSlot(Bitmap? bitmap, long accessTick)
+    {
+        public Bitmap? Bitmap { get; } = bitmap;
+        private long _lastAccessTick = accessTick;
+        public long LastAccessTick => Volatile.Read(ref _lastAccessTick);
+        public void Touch(long tick) => Volatile.Write(ref _lastAccessTick, tick);
+    }
+
+    private readonly ConcurrentDictionary<string, CacheSlot> _memCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<Bitmap?>> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _fetchGate = new(6, 6);
     private readonly SemaphoreSlim _iconifyGate = new(6, 6);
@@ -24,6 +34,8 @@ public sealed class AppIconCacheService
     private readonly string _svgCacheDir;
     private volatile SystemIconCatalog _systemIconCatalog = SystemIconCatalog.Empty;
     private long _iconifyRateLimitedUntilTicks;
+    private int _iconifyConsecutiveNetworkFailures;
+    private long _cacheAccessSeq;
 
     public static AppIconCacheService Default { get; } = new();
 
@@ -58,30 +70,45 @@ public sealed class AppIconCacheService
     private static HttpClient CreateHttpClient() =>
         HttpClientFactory.Create(TimeSpan.FromSeconds(8), "UniDevUI/2.0 (App Icon Cache)");
 
+    private bool TryGetCacheEntry(string key, out Bitmap? value)
+    {
+        if (_memCache.TryGetValue(key, out var slot))
+        {
+            slot.Touch(Interlocked.Increment(ref _cacheAccessSeq));
+            value = slot.Bitmap;
+            return true;
+        }
+        value = null;
+        return false;
+    }
+
+    private static int GetEvictionTier(string key, CacheSlot slot)
+    {
+        if (slot.Bitmap is null) return 0;
+        if (key.StartsWith("pkg:", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (!key.StartsWith("asset:", StringComparison.OrdinalIgnoreCase)) return 2;
+        return 3;
+    }
+
     private void SetCacheEntry(string key, Bitmap? value)
     {
+        var tick = Interlocked.Increment(ref _cacheAccessSeq);
         if (_memCache.Count >= MaxMemCacheEntries && !_memCache.ContainsKey(key))
         {
-            var removed = 0;
-            foreach (var kv in _memCache)
+            // Eviksi bertingkat LRU: hapus entri negatif dulu, lalu pkg:*, lalu cache eksternal, lindungi asset:* bundled.
+            var candidates = _memCache
+                .Select(kv => (kv.Key, Tier: GetEvictionTier(kv.Key, kv.Value), Tick: kv.Value.LastAccessTick))
+                .OrderBy(x => x.Tier)
+                .ThenBy(x => x.Tick)
+                .Take(192)
+                .ToList();
+
+            foreach (var c in candidates)
             {
-                if (kv.Value is null && _memCache.TryRemove(kv.Key, out _))
-                {
-                    if (++removed >= 128) break;
-                }
-            }
-            if (_memCache.Count >= MaxMemCacheEntries)
-            {
-                foreach (var kv in _memCache)
-                {
-                    if (_memCache.TryRemove(kv.Key, out _))
-                    {
-                        if (++removed >= 128) break;
-                    }
-                }
+                _memCache.TryRemove(c.Key, out _);
             }
         }
-        _memCache[key] = value;
+        _memCache[key] = new CacheSlot(value, tick);
     }
 
     /// <summary>
@@ -120,7 +147,7 @@ public sealed class AppIconCacheService
     {
         var normMgr = (manager ?? string.Empty).Trim().ToLowerInvariant();
         var pkgKey = $"pkg:{normMgr}:{(id ?? string.Empty).Trim().ToLowerInvariant()}:{(name ?? string.Empty).Trim().ToLowerInvariant()}:sys{(allowSystemIcon ? 1 : 0)}";
-        if (_memCache.TryGetValue(pkgKey, out var cachedPkg) && cachedPkg is not null)
+        if (TryGetCacheEntry(pkgKey, out var cachedPkg) && cachedPkg is not null)
         {
             return cachedPkg;
         }
@@ -133,7 +160,7 @@ public sealed class AppIconCacheService
         foreach (var slug in querySlugs.Concat(slugs).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var assetKey = $"asset:{slug}";
-            if (_memCache.TryGetValue(assetKey, out var cachedAsset))
+            if (TryGetCacheEntry(assetKey, out var cachedAsset))
             {
                 if (cachedAsset is not null)
                 {
@@ -174,7 +201,7 @@ public sealed class AppIconCacheService
             if (!File.Exists(localPath)) continue;
 
             var fileKey = $"svgdisk:{safeSlug}";
-            if (_memCache.TryGetValue(fileKey, out var cachedFile))
+            if (TryGetCacheEntry(fileKey, out var cachedFile))
             {
                 if (cachedFile is not null)
                 {
@@ -262,7 +289,7 @@ public sealed class AppIconCacheService
         }
 
         var sysKey = $"sysicon:{iconRef.FilePath.ToLowerInvariant()}|{iconRef.IconIndex}";
-        if (_memCache.TryGetValue(sysKey, out var cached))
+        if (TryGetCacheEntry(sysKey, out var cached))
         {
             return cached;
         }
@@ -275,6 +302,33 @@ public sealed class AppIconCacheService
         return extracted;
     }
 
+    private bool IsIconifyCoolingDown() =>
+        DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks);
+
+    private void RecordIconifyNetworkOutcome(bool anyReachableHost, bool hitRateLimit)
+    {
+        if (anyReachableHost)
+        {
+            Interlocked.Exchange(ref _iconifyConsecutiveNetworkFailures, 0);
+        }
+
+        if (hitRateLimit)
+        {
+            Volatile.Write(ref _iconifyRateLimitedUntilTicks, DateTime.UtcNow.Add(IconifyCooldownDuration).Ticks);
+            return;
+        }
+
+        if (!anyReachableHost)
+        {
+            // Aktifkan circuit breaker offline jika semua mirror Iconify gagal berturut-turut.
+            var failures = Interlocked.Increment(ref _iconifyConsecutiveNetworkFailures);
+            if (failures >= IconifyOfflineFailureThreshold)
+            {
+                Volatile.Write(ref _iconifyRateLimitedUntilTicks, DateTime.UtcNow.Add(IconifyCooldownDuration).Ticks);
+            }
+        }
+    }
+
     private Task<Bitmap?> FetchIconifyFallbackAsync(IReadOnlyList<string> querySlugs, CancellationToken ct)
     {
         var primarySlug = IconDatabaseService.SanitizeIconCacheSlug(querySlugs[0]);
@@ -284,9 +338,14 @@ public sealed class AppIconCacheService
         }
 
         var iconifyKey = $"iconify:{primarySlug}";
-        if (_memCache.TryGetValue(iconifyKey, out var cached))
+        if (TryGetCacheEntry(iconifyKey, out var cached))
         {
             return Task.FromResult(cached);
+        }
+
+        if (IsIconifyCoolingDown())
+        {
+            return Task.FromResult<Bitmap?>(null);
         }
 
         var sharedTask = _inFlight.GetOrAdd(iconifyKey, _ => FetchIconifyAndSaveSvgAsync(primarySlug, querySlugs));
@@ -298,7 +357,7 @@ public sealed class AppIconCacheService
         var iconifyKey = $"iconify:{primarySlug}";
         try
         {
-            if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+            if (IsIconifyCoolingDown())
             {
                 return null;
             }
@@ -306,11 +365,11 @@ public sealed class AppIconCacheService
             await _iconifyGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_memCache.TryGetValue(iconifyKey, out var cached))
+                if (TryGetCacheEntry(iconifyKey, out var cached))
                 {
                     return cached;
                 }
-                if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+                if (IsIconifyCoolingDown())
                 {
                     return null;
                 }
@@ -324,7 +383,7 @@ public sealed class AppIconCacheService
                 {
                     foreach (var prefix in IconDatabaseService.IconifyDirectLookupPrefixes)
                     {
-                        if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+                        if (IsIconifyCoolingDown())
                         {
                             return null;
                         }
@@ -348,7 +407,7 @@ public sealed class AppIconCacheService
 
                 // Pass 2: Search category=Logos, then category=Programming, then unfiltered fallback
                 // across up to 3 concise query candidates so brand icons are not crowded out by UI icon packs.
-                if (match is null)
+                if (match is null && !IsIconifyCoolingDown())
                 {
                     string?[] searchPasses = [.. IconDatabaseService.IconifySearchCategories, null];
 
@@ -360,7 +419,7 @@ public sealed class AppIconCacheService
 
                         for (var i = 0; i < maxQueries; i++)
                         {
-                            if (DateTime.UtcNow.Ticks < Volatile.Read(ref _iconifyRateLimitedUntilTicks))
+                            if (IsIconifyCoolingDown())
                             {
                                 return null;
                             }
@@ -416,17 +475,22 @@ public sealed class AppIconCacheService
                         ? matchedClean
                         : primarySlug;
 
+                    string? tmpPath = null;
                     try
                     {
                         Directory.CreateDirectory(_svgCacheDir);
                         var targetSvgPath = Path.Combine(_svgCacheDir, $"{saveSlug}.svg");
-                        var tmpPath = $"{targetSvgPath}.tmp.{Guid.NewGuid():N}";
+                        tmpPath = $"{targetSvgPath}.tmp.{Guid.NewGuid():N}";
                         await File.WriteAllBytesAsync(tmpPath, svgBytes).ConfigureAwait(false);
                         File.Move(tmpPath, targetSvgPath, overwrite: true);
                     }
                     catch
                     {
-                        // Non-fatal if portable /data/icons directory is read-only.
+                        // Bersihkan file sementara jika Move gagal (mis. terblokir AV atau folder read-only).
+                        if (!string.IsNullOrEmpty(tmpPath))
+                        {
+                            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                        }
                     }
 
                     SetCacheEntry($"svgdisk:{saveSlug}", bmp);
@@ -454,6 +518,7 @@ public sealed class AppIconCacheService
     private async Task<string?> TryGetIconifyTextWithFailoverAsync(Func<string, string> urlBuilder)
     {
         var hitRateLimit = false;
+        var anyReachableHost = false;
         foreach (var host in IconDatabaseService.IconifyApiHosts)
         {
             var url = urlBuilder(host);
@@ -464,6 +529,7 @@ public sealed class AppIconCacheService
                 using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
                 if (resp.IsSuccessStatusCode)
                 {
+                    RecordIconifyNetworkOutcome(anyReachableHost: true, hitRateLimit: false);
                     return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                 }
                 if ((int)resp.StatusCode == 429)
@@ -475,24 +541,24 @@ public sealed class AppIconCacheService
                 {
                     continue;
                 }
+                anyReachableHost = true;
+                RecordIconifyNetworkOutcome(anyReachableHost: true, hitRateLimit: false);
                 return null;
             }
             catch
             {
-                // Try next Iconify mirror on transient network failure.
+                // Coba mirror Iconify berikutnya jika terjadi kegagalan jaringan sementara.
             }
         }
 
-        if (hitRateLimit)
-        {
-            Volatile.Write(ref _iconifyRateLimitedUntilTicks, DateTime.UtcNow.AddSeconds(60).Ticks);
-        }
+        RecordIconifyNetworkOutcome(anyReachableHost, hitRateLimit);
         return null;
     }
 
     private async Task<byte[]?> TryGetIconifyBytesWithFailoverAsync(Func<string, string> urlBuilder)
     {
         var hitRateLimit = false;
+        var anyReachableHost = false;
         foreach (var host in IconDatabaseService.IconifyApiHosts)
         {
             var url = urlBuilder(host);
@@ -503,6 +569,7 @@ public sealed class AppIconCacheService
                 using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
                 if (resp.IsSuccessStatusCode)
                 {
+                    RecordIconifyNetworkOutcome(anyReachableHost: true, hitRateLimit: false);
                     if (resp.Content.Headers.ContentLength is > MaxIconBytes)
                     {
                         return null;
@@ -518,18 +585,17 @@ public sealed class AppIconCacheService
                 {
                     continue;
                 }
+                anyReachableHost = true;
+                RecordIconifyNetworkOutcome(anyReachableHost: true, hitRateLimit: false);
                 return null;
             }
             catch
             {
-                // Try next Iconify mirror on transient network failure.
+                // Coba mirror Iconify berikutnya jika terjadi kegagalan jaringan sementara.
             }
         }
 
-        if (hitRateLimit)
-        {
-            Volatile.Write(ref _iconifyRateLimitedUntilTicks, DateTime.UtcNow.AddSeconds(60).Ticks);
-        }
+        RecordIconifyNetworkOutcome(anyReachableHost, hitRateLimit);
         return null;
     }
 
@@ -541,7 +607,7 @@ public sealed class AppIconCacheService
             return Task.FromResult<Bitmap?>(null);
         }
 
-        if (_memCache.TryGetValue(clean, out var cached))
+        if (TryGetCacheEntry(clean, out var cached))
         {
             return Task.FromResult(cached);
         }
@@ -585,7 +651,7 @@ public sealed class AppIconCacheService
             await _fetchGate.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_memCache.TryGetValue(url, out var cached))
+                if (TryGetCacheEntry(url, out var cached))
                 {
                     return cached;
                 }
@@ -632,16 +698,21 @@ public sealed class AppIconCacheService
 
                 if (bmp is not null && !string.IsNullOrEmpty(diskPath))
                 {
+                    string? tmpPath = null;
                     try
                     {
                         Directory.CreateDirectory(_cacheDir);
-                        var tmpPath = $"{diskPath}.tmp.{Guid.NewGuid():N}";
+                        tmpPath = $"{diskPath}.tmp.{Guid.NewGuid():N}";
                         await File.WriteAllBytesAsync(tmpPath, bytes).ConfigureAwait(false);
                         File.Move(tmpPath, diskPath, overwrite: true);
                     }
                     catch
                     {
-                        // Non-fatal if cache write fails.
+                        // Bersihkan file sementara jika Move gagal.
+                        if (!string.IsNullOrEmpty(tmpPath))
+                        {
+                            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                        }
                     }
                 }
 

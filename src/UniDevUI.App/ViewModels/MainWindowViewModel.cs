@@ -57,7 +57,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var ver = asm.GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.3";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.4";
     }
 
     private volatile bool _disposed;
@@ -354,6 +354,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private int _userPathIssueCount;
 
     [ObservableProperty]
+    private int _userPathCleanableCount;
+
+    [ObservableProperty]
     private int _countAllEssentials;
 
     [ObservableProperty]
@@ -403,11 +406,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public string DisplayVersion => $"v{AppVersion}";
     public bool IsNotBusy => !IsBusy;
-    public bool CanCleanUserPath => !IsBusy && UserPathIssueCount > 0;
+    public bool CanCleanUserPath => !IsBusy && UserPathCleanableCount > 0;
     public bool CanRestorePreviousPath => !IsBusy && PathManagerService.HasPreviousPathBackup();
     public string CleanUserPathButtonText => L.IsIndonesian
-        ? $"Bersihkan Masalah ({UserPathIssueCount})"
-        : $"Clean Issues ({UserPathIssueCount})";
+        ? $"Bersihkan Masalah ({UserPathCleanableCount})"
+        : $"Clean Issues ({UserPathCleanableCount})";
     public string UserPathCountText => $"{CountUserPaths} entries";
     public bool ShowEmptyUserPathMessage => ShowUserPathInspector && FilteredUserPaths.Count == 0;
 
@@ -914,7 +917,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(WingetAcceleratorStatusText));
         OnPropertyChanged(nameof(WingetAcceleratorButtonText));
-        OnLanguageChanged?.Invoke();
     }
 
     partial void OnIsCheckingAppUpdateChanged(bool value)
@@ -970,6 +972,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     partial void OnUserPathIssueCountChanged(int value)
+    {
+        OnPropertyChanged(nameof(PathHealthSummary));
+    }
+
+    partial void OnUserPathCleanableCountChanged(int value)
     {
         OnPropertyChanged(nameof(CanCleanUserPath));
         OnPropertyChanged(nameof(CleanUserPathButtonText));
@@ -2216,14 +2223,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (removed.Count == 0)
             {
                 AppendLog("INFO",
-                    "No missing folders or duplicates found in User PATH.",
-                    "Tidak ada folder rusak atau duplikat di User PATH.");
+                    "No duplicate or malformed entries found in User PATH (missing folders are preserved for safety).",
+                    "Tidak ada entri duplikat atau tidak valid di User PATH (folder hilang dipertahankan demi keamanan).");
             }
             else
             {
                 AppendLog("OK",
-                    $"Cleaned {removed.Count} missing/duplicate User PATH entries.",
-                    $"Membersihkan {removed.Count} entri User PATH yang rusak/duplikat.");
+                    $"Cleaned {removed.Count} duplicate/malformed User PATH entries.",
+                    $"Membersihkan {removed.Count} entri User PATH duplikat/tidak valid.");
             }
             await RefreshRuntimeDashboardAsync(probeSizes: false);
         }
@@ -3723,7 +3730,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 CountPkgMgrs = _allToolItems.Count(t => t.Category == "pkgmgr");
                 CountInstalledPkgMgrs = _allToolItems.Count(t => t.Category == "pkgmgr" && t.Installed);
                 CountUserPaths = pathEntries.Count;
-                UserPathIssueCount = pathEntries.Count(e => !e.Exists || e.Duplicate);
+                UserPathIssueCount = pathEntries.Count(e => !e.Exists || e.Duplicate || PathManagerService.IsMalformedPathEntry(e.Path));
+                UserPathCleanableCount = pathEntries.Count(e => e.Duplicate || PathManagerService.IsMalformedPathEntry(e.Path));
                 OnPropertyChanged(nameof(UserPathCountText));
                 OnPropertyChanged(nameof(ActiveRuntimesRatioText));
                 OnPropertyChanged(nameof(InstalledPkgMgrRatioText));
@@ -4188,6 +4196,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             UpdateInstalledCounters();
             ApplyFilter();
+            SyncUpdateSelectionFlags();
             NotifyTrayUpdateStatus(forceDesktopNotify: false);
         });
     }
@@ -4202,8 +4211,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         string iconId = "",
         string iconUrl = "")
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         lock (_queueLock)
         {
+            if (_disposed)
+            {
+                return;
+            }
             if (!_activeQueueKeys.Add(key))
             {
                 AppendLog("INFO",
@@ -4227,12 +4245,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         void EnqueueUi()
         {
+            // Hindari memulai worker antrian baru jika ViewModel sudah di-dispose saat Dispatcher menjalankan callback.
+            if (_disposed)
+            {
+                lock (_queueLock) { _activeQueueKeys.Remove(key); }
+                try { itemCts.Dispose(); } catch { }
+                return;
+            }
+
             ActiveQueueItems.Add(vm);
             OnPropertyChanged(nameof(HasActiveQueue));
             OnPropertyChanged(nameof(QueueHeaderText));
 
             lock (_queueLock)
             {
+                if (_disposed)
+                {
+                    _activeQueueKeys.Remove(key);
+                    try { itemCts.Dispose(); } catch { }
+                    return;
+                }
                 _pendingQueue.Enqueue(new PendingQueueWork(key, vm, itemCts, workFunc));
                 if (!_queueWorkerRunning)
                 {

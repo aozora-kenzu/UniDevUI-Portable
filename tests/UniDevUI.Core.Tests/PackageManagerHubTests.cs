@@ -698,6 +698,21 @@ public sealed class PackageManagerHubTests
             """, "2.0.1", "12:00:00");
         Assert.True(parsedRelease.UpdateAvailable);
         Assert.Equal("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", parsedRelease.ExpectedSha256);
+
+        // Pastikan script self-updater memakai Copy-Item (bukan Move-Item) pada $stagedExe dan -LiteralPath di semua Test-Path
+        var updateScript = AppUpdaterService.BuildUpdateApplyScript(
+            1234,
+            @"D:\Tools\[Portable]\UniDevUI.exe",
+            @"D:\Tools\[Portable]\UniDevUI.exe.new",
+            @"D:\Tools\[Portable]\UniDevUI.exe.bak",
+            @"D:\Tools\[Portable]",
+            @"C:\Temp\apply.ps1");
+        Assert.Contains("Copy-Item -LiteralPath $stagedExe -Destination $currentExe -Force", updateScript);
+        Assert.DoesNotContain("Move-Item -LiteralPath $stagedExe", updateScript);
+        Assert.DoesNotContain("Test-Path $", updateScript);
+        Assert.Contains("Test-Path -LiteralPath $backupExe", updateScript);
+        Assert.Contains("Test-Path -LiteralPath $currentExe", updateScript);
+        Assert.Contains("Test-Path -LiteralPath $stagedExe", updateScript);
         Assert.Equal("https://example.com/SHA256SUMS.txt", parsedRelease.ChecksumAssetUrl);
     }
 

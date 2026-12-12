@@ -308,15 +308,15 @@ public static class ArchiveService
             }
 
             string? backupDir = null;
-            if (Directory.Exists(targetDir))
-            {
-                backupDir = $"{targetDir}.old-{RandomHex(4)}";
-                MoveDirectoryContents(targetDir, backupDir);
-                DeleteDirectoryRobust(targetDir);
-            }
-
             try
             {
+                if (Directory.Exists(targetDir))
+                {
+                    backupDir = $"{targetDir}.old-{RandomHex(4)}";
+                    // Rename atomik di volume yang sama agar gagal bersih bila ada file terkunci tanpa memindahkan separuh isi.
+                    Directory.Move(targetDir, backupDir);
+                }
+
                 MoveDirectoryContents(preparedDir, targetDir);
                 if (!Directory.Exists(targetDir) ||
                     !Directory.EnumerateFiles(targetDir, "*", SearchOption.AllDirectories).Any())
@@ -350,8 +350,15 @@ public static class ArchiveService
                     try
                     {
                         DeleteDirectoryRobust(targetDir);
-                        MoveDirectoryContents(backupDir, targetDir);
-                        DeleteDirectoryRobust(backupDir);
+                        try
+                        {
+                            Directory.Move(backupDir, targetDir);
+                        }
+                        catch
+                        {
+                            MoveDirectoryContents(backupDir, targetDir);
+                            DeleteDirectoryRobust(backupDir);
+                        }
                     }
                     catch
                     {

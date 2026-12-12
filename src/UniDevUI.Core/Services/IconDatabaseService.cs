@@ -362,6 +362,7 @@ public sealed class IconDatabaseService
 
         LoadFromBytes(body);
 
+        string? tmp = null;
         try
         {
             var dir = Path.GetDirectoryName(cachePath);
@@ -369,13 +370,17 @@ public sealed class IconDatabaseService
             {
                 Directory.CreateDirectory(dir);
             }
-            var tmp = $"{cachePath}.tmp.{Guid.NewGuid():N}";
+            tmp = $"{cachePath}.tmp.{Guid.NewGuid():N}";
             await File.WriteAllBytesAsync(tmp, body, ct).ConfigureAwait(false);
             File.Move(tmp, cachePath, overwrite: true);
         }
         catch
         {
-            // Cache write failure is non-fatal.
+            // Bersihkan file sementara jika Move gagal agar tidak menumpuk di folder data/.
+            if (!string.IsNullOrEmpty(tmp))
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
         }
 
         return true;

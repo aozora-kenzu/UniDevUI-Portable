@@ -2,7 +2,7 @@
 
 <img src="src/UniDevUI.App/Assets/appicon.png" alt="UniDevUI Logo" width="96" height="96" />
 
-<h1>UniDevUI v2 (v2.0.3)</h1>
+<h1>UniDevUI v2 (v2.0.4)</h1>
 
 <p><strong>Native Portable Windows Developer Runtimes, CLI Ecosystems &amp; App Manager</strong><br />
 Built with <strong>.NET 10</strong> + <strong>Avalonia UI 11</strong> &middot; Zero Edge / WebView2 Overhead &middot; Styled with Zed-Inspired Dark Dock UI &amp; Ioskeley Mono</p>
@@ -96,7 +96,7 @@ Install and switch portable language runtimes, bootstrap 10 CLI package managers
 
 ## Portable Setup & Directory Layout
 
-Download either the standalone `UniDevUI.exe` or the portable `UniDevUI-v2.0.3-win-x64.zip` archive from the [Releases](https://github.com/aozora-kenzu/UniDevUI-Portable/releases) page (verified via `SHA256SUMS.txt` / `UniDevUI.exe.sha256`) and place `UniDevUI.exe` in any writable folder (e.g., `D:\Tools\UniDevUI\`).
+Download either the standalone `UniDevUI.exe` or the portable `UniDevUI-v2.0.4-win-x64.zip` archive from the [Releases](https://github.com/aozora-kenzu/UniDevUI-Portable/releases) page (verified via `SHA256SUMS.txt` / `UniDevUI.exe.sha256`) and place `UniDevUI.exe` in any writable folder (e.g., `D:\Tools\UniDevUI\`).
 
 On first launch, configs and icon caches are stored inside the portable `data/` directory alongside `UniDevUI.exe` (with automatic migration from legacy root `.conf` files):
 
@@ -152,7 +152,7 @@ UniDevUI_v2/
 │   ├── UniDevUI.Core/         # Pure .NET 10 services: Archives, Winget/ConPTY, 11 PkgMgrs, System Icons, PATH, Configs, Updater, Notifications
 │   └── UniDevUI.App/          # Avalonia UI 11 MVVM desktop app, Zed theme resources, bundled Ioskeley Mono & SVG icons, TrayIcon
 ├── tests/
-│   └── UniDevUI.Core.Tests/   # Offline xUnit verification suite (63 tests: parsers, VS Build Tools, stderr classification, icons, updater, PATH)
+│   └── UniDevUI.Core.Tests/   # Offline xUnit verification suite (65 tests: parsers, VS Build Tools, stderr classification, icons, updater, PATH)
 └── scripts/
     └── publish.ps1            # Single-file win-x64 release publisher + SHA-256 generator
 ```

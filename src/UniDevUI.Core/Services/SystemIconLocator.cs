@@ -11,7 +11,7 @@ public sealed class SystemIconCatalog
     private readonly Dictionary<string, RegistryAppEntry> _bySubKey;
     private readonly Dictionary<string, RegistryAppEntry> _byDisplayName;
     private readonly Dictionary<string, RegistryAppEntry> _byCleanName;
-    private readonly IReadOnlyList<RegistryAppEntry> _entries;
+    private readonly List<(RegistryAppEntry Entry, string CleanName)> _cleanEntries;
     private readonly Dictionary<string, string> _msixByFullName;
     private readonly Dictionary<string, string> _msixByPrefix;
 
@@ -23,12 +23,13 @@ public sealed class SystemIconCatalog
         IReadOnlyList<RegistryAppEntry> regEntries,
         IReadOnlyDictionary<string, string>? msixPackageRoots = null)
     {
-        _entries = regEntries ?? [];
+        var entries = regEntries ?? [];
         _bySubKey = new Dictionary<string, RegistryAppEntry>(StringComparer.OrdinalIgnoreCase);
         _byDisplayName = new Dictionary<string, RegistryAppEntry>(StringComparer.OrdinalIgnoreCase);
         _byCleanName = new Dictionary<string, RegistryAppEntry>(StringComparer.OrdinalIgnoreCase);
+        _cleanEntries = new List<(RegistryAppEntry Entry, string CleanName)>(entries.Count);
 
-        foreach (var entry in _entries)
+        foreach (var entry in entries)
         {
             if (!string.IsNullOrWhiteSpace(entry.SubKeyName))
             {
@@ -43,6 +44,7 @@ public sealed class SystemIconCatalog
                 if (!string.IsNullOrEmpty(clean))
                 {
                     TryAddOrUpgrade(_byCleanName, clean, entry);
+                    _cleanEntries.Add((entry, clean));
                 }
             }
         }
@@ -148,10 +150,8 @@ public sealed class SystemIconCatalog
 
             if (!string.IsNullOrEmpty(cleanName) && cleanName.Length >= 3)
             {
-                foreach (var entry in _entries)
+                foreach (var (entry, entryClean) in _cleanEntries)
                 {
-                    var entryClean = SystemIconLocator.CleanMatchName(entry.DisplayName);
-                    if (string.IsNullOrEmpty(entryClean)) continue;
                     if (entryClean.Equals(cleanName, StringComparison.OrdinalIgnoreCase) ||
                         entryClean.StartsWith(cleanName + " ", StringComparison.OrdinalIgnoreCase) ||
                         cleanName.StartsWith(entryClean + " ", StringComparison.OrdinalIgnoreCase))
