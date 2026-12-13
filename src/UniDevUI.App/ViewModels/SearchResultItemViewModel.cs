@@ -121,7 +121,7 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
 
     public string VersionBadgeText => !string.IsNullOrWhiteSpace(Version) ? $"v{Version}" : "latest";
     public string InstalledBadgeText => HasUpdate
-        ? $"v{InstalledVer} → v{AvailableVer}"
+        ? $"{(!string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : _l.BadgeDetected)} → v{AvailableVer}"
         : (!string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : _l.BadgeDetected);
 
     public string StatusColText => Installed ? InstalledBadgeText : _l.BadgeNotInstalled;

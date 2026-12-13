@@ -1022,6 +1022,40 @@
 
                                         <Border Classes="kpi-card">
                                             <StackPanel Spacing="10">
+                                                <TextBlock Text="{Binding L.CargoPerfTitle}" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,12,0">
+                                                        <TextBlock Text="{Binding L.CargoBinstallTitle}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <Ellipse Width="7" Height="7" Fill="{StaticResource GreenBrush}" IsVisible="{Binding IsCargoBinstallInstalled}" />
+                                                            <Ellipse Width="7" Height="7" Fill="{StaticResource TextMutedBrush}" IsVisible="{Binding !IsCargoBinstallInstalled}" />
+                                                            <TextBlock Text="{Binding CargoBinstallStatusText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Classes="uni-btn uni-btn-sm" Classes.uni-btn-primary="{Binding !IsCargoBinstallInstalled}"
+                                                            IsEnabled="{Binding IsNotBusy}" Command="{Binding InstallCargoBinstallCommand}" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding CargoBinstallButtonText}" />
+                                                    </Button>
+                                                </Grid>
+                                                <CheckBox IsChecked="{Binding CargoPreferBinstall}" Content="{Binding L.CargoPreferBinstallLabel}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                <CheckBox IsChecked="{Binding CargoLowPriority}" Content="{Binding L.CargoLowPriorityLabel}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
+                                                <Grid ColumnDefinitions="*,175">
+                                                    <TextBlock Grid.Column="0" Text="{Binding L.CargoBuildJobsLabel}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+                                                    <ComboBox Grid.Column="1" Classes="ver-select" HorizontalAlignment="Stretch"
+                                                              ItemsSource="{Binding CargoBuildJobsOptions}"
+                                                              SelectedItem="{Binding SelectedCargoBuildJobs}">
+                                                        <ComboBox.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:CargoBuildJobsOption">
+                                                                <TextBlock Text="{Binding Label}" FontSize="11.5" />
+                                                            </DataTemplate>
+                                                        </ComboBox.ItemTemplate>
+                                                    </ComboBox>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border Classes="kpi-card">
+                                            <StackPanel Spacing="10">
                                                 <TextBlock Text="SYSTEM PREFERENCES" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" />
                                                 <CheckBox IsChecked="{Binding CloseToTray}" Content="{Binding L.CloseToTrayLabel}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />
                                                 <CheckBox IsChecked="{Binding AutoCheckUpdates}" Content="{Binding L.AutoCheckUpdatesLabel}" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" />

@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -27,6 +29,8 @@ public static partial class ToolsService
     private const string WebView2BootstrapUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     private const string BunWinZipUrl = "https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64.zip";
     private const string UvWinZipUrl = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
+    private const string CargoBinstallWinX64ZipUrl = "https://github.com/cargo-bins/cargo-binstall/releases/latest/download/cargo-binstall-x86_64-pc-windows-msvc.zip";
+    private const string CargoBinstallWinArm64ZipUrl = "https://github.com/cargo-bins/cargo-binstall/releases/latest/download/cargo-binstall-aarch64-pc-windows-msvc.zip";
     private const string PnpmWinExeUrl = "https://github.com/pnpm/pnpm/releases/latest/download/pnpm-win-x64.exe";
     private const string ScoopInstallUrl = "https://get.scoop.sh";
     private const string ChocoInstallUrl = "https://community.chocolatey.org/install.ps1";
@@ -203,7 +207,8 @@ public static partial class ToolsService
         BiLogger? log,
         Action<ProgressEvent>? onProgress,
         CancellationToken ct = default,
-        string? variant = null)
+        string? variant = null,
+        CargoExecutionOptions? cargoOptions = null)
     {
         var normMode = (mode ?? string.Empty).Trim().ToLowerInvariant();
         if (normMode is not ("update" or "fix"))
@@ -222,7 +227,10 @@ public static partial class ToolsService
                     await InstallGoToolAsync(baseDir, normMode, "github.com/wailsapp/wails/v3/cmd/wails3@latest", "wails3.exe", log, ct).ConfigureAwait(false);
                     break;
                 case "tauri":
-                    await InstallCargoTauriAsync(baseDir, normMode, log, ct).ConfigureAwait(false);
+                    await InstallCargoTauriAsync(baseDir, normMode, cargoOptions, log, ct).ConfigureAwait(false);
+                    break;
+                case "cargo-binstall":
+                    await InstallCargoBinstallAsync(baseDir, log, onProgress, ct).ConfigureAwait(false);
                     break;
                 case "vsbuildtools":
                     await InstallVSBuildToolsAsync(baseDir, normMode, variant, log, onProgress, ct).ConfigureAwait(false);
@@ -1154,28 +1162,182 @@ public static partial class ToolsService
         }
     }
 
-    private static async Task InstallCargoTauriAsync(string baseDir, string mode, BiLogger? log, CancellationToken ct)
+    public static string CargoBinDir()
     {
-        var cargoExe = FindExecutableWithFallback(baseDir, "rust", "bin", "cargo.exe");
+        var cargoHome = Environment.GetEnvironmentVariable("CARGO_HOME");
+        if (!string.IsNullOrWhiteSpace(cargoHome))
+        {
+            return Path.Combine(cargoHome.Trim(), "bin");
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(home, ".cargo", "bin");
+    }
+
+    public static string FindCargoBinstallExe(string baseDir)
+    {
+        var inPath = FindInEffectivePath("cargo-binstall.exe");
+        if (!string.IsNullOrEmpty(inPath)) return inPath;
+        var inCargoBin = Path.Combine(CargoBinDir(), "cargo-binstall.exe");
+        if (File.Exists(inCargoBin)) return inCargoBin;
+        return FindExecutableWithFallback(baseDir, "rust", "bin", "cargo-binstall.exe");
+    }
+
+    public static IReadOnlyList<string> BuildCargoBinstallArgs(string crateId, string mode)
+    {
+        var normMode = (mode ?? "install").Trim().ToLowerInvariant();
+        var args = new List<string> { "--no-confirm", "--disable-strategies", "compile" };
+        if (normMode is "update" or "fix")
+        {
+            args.Add("--force");
+        }
+        args.Add(crateId.Trim());
+        return args;
+    }
+
+    public static IReadOnlyList<string> BuildCargoInstallArgs(
+        string crateId,
+        string mode,
+        int buildJobs = 0,
+        bool forceOnUpdate = false)
+    {
+        var normMode = (mode ?? "install").Trim().ToLowerInvariant();
+        var args = new List<string> { "install", crateId.Trim() };
+        var clampedJobs = buildJobs <= 0 ? 0 : Math.Clamp(buildJobs, 1, 64);
+        if (clampedJobs > 0)
+        {
+            args.Add("--jobs");
+            args.Add(clampedJobs.ToString(CultureInfo.InvariantCulture));
+        }
+        if (normMode == "fix" || (forceOnUpdate && normMode == "update"))
+        {
+            args.Add("--force");
+        }
+        return args;
+    }
+
+    public static async Task InstallCargoBinstallAsync(
+        string baseDir,
+        BiLogger? log,
+        Action<ProgressEvent>? onProgress,
+        CancellationToken ct = default)
+    {
+        var isArm64 = RuntimeInformation.OSArchitecture == Architecture.Arm64;
+        var url = isArm64 ? CargoBinstallWinArm64ZipUrl : CargoBinstallWinX64ZipUrl;
+        var fileName = isArm64
+            ? "cargo-binstall-aarch64-pc-windows-msvc.zip"
+            : "cargo-binstall-x86_64-pc-windows-msvc.zip";
+
+        var cacheDir = Path.Combine(baseDir, "_cache");
+        log?.Invoke("INFO",
+            "Downloading official cargo-binstall Windows prebuilt archive from GitHub...",
+            "Mengunduh arsip prebuilt resmi cargo-binstall Windows dari GitHub...");
+
+        var zipPath = await ArchiveService.DownloadFileNamedAsync(
+            url,
+            cacheDir,
+            fileName,
+            WrapToolProgress(onProgress, "cargo-binstall"),
+            log,
+            ct).ConfigureAwait(false);
+
+        var targetDir = CargoBinDir();
+        Directory.CreateDirectory(targetDir);
+        ArchiveService.ExtractNamedExesFromZip(
+            zipPath,
+            targetDir,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "cargo-binstall.exe" });
+
+        var exePath = Path.Combine(targetDir, "cargo-binstall.exe");
+        log?.Invoke("OK",
+            $"cargo-binstall installed at: {exePath}",
+            $"cargo-binstall selesai dipasang di: {exePath}");
+    }
+
+    public static async Task RunCargoInstallAsync(
+        string cargoExe,
+        string crateId,
+        string mode,
+        string baseDir,
+        CargoExecutionOptions? cargoOptions,
+        BiLogger? log,
+        CancellationToken ct,
+        bool forceOnUpdate = false)
+    {
+        var opts = cargoOptions ?? CargoExecutionOptions.Default;
+        var envPath = BuildMergedEnvPath(baseDir);
+        var priority = opts.LowPriority ? ProcessPriorityClass.BelowNormal : (ProcessPriorityClass?)null;
+        Dictionary<string, string>? extraEnv = opts.BuildJobs > 0
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["CARGO_BUILD_JOBS"] = Math.Clamp(opts.BuildJobs, 1, 64).ToString(CultureInfo.InvariantCulture),
+            }
+            : null;
+
+        if (opts.PreferBinstall)
+        {
+            var binstallExe = FindCargoBinstallExe(baseDir);
+            if (!string.IsNullOrEmpty(binstallExe))
+            {
+                var binstallArgs = BuildCargoBinstallArgs(crateId, mode);
+                var binstallCmd = $"{binstallExe} {string.Join(' ', binstallArgs)}";
+                log?.Invoke("INFO",
+                    $"cargo-binstall detected — downloading prebuilt binary for {crateId}...",
+                    $"cargo-binstall terdeteksi — mencoba unduh binary siap pakai untuk {crateId}...");
+                log?.Invoke("CMD", binstallCmd, binstallCmd);
+
+                try
+                {
+                    await RunStreamingCommandAsync(binstallExe, binstallArgs, envPath, log, ct, priority, extraEnv).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    log?.Invoke("WARN",
+                        $"Prebuilt binary via cargo-binstall unavailable ({ex.Message}); falling back to source compilation with cargo install...",
+                        $"Binary siap pakai via cargo-binstall tidak tersedia ({ex.Message}); beralih ke kompilasi source dengan cargo install...");
+                }
+            }
+        }
+
+        var installArgs = BuildCargoInstallArgs(crateId, mode, opts.BuildJobs, forceOnUpdate);
+        var argStr = string.Join(' ', installArgs);
+        var perfHints = new List<string>(2);
+        if (opts.BuildJobs > 0)
+        {
+            perfHints.Add($"jobs={Math.Clamp(opts.BuildJobs, 1, 64)}");
+        }
+        if (opts.LowPriority)
+        {
+            perfHints.Add("BelowNormal CPU");
+        }
+        var hintSuffixEn = perfHints.Count > 0 ? $" [{string.Join(", ", perfHints)}]" : string.Empty;
+        log?.Invoke("CMD",
+            $"{cargoExe} {argStr}{hintSuffixEn} (compiling crates may take several minutes)",
+            $"{cargoExe} {argStr}{hintSuffixEn} (proses kompilasi mungkin memakan waktu beberapa menit)");
+
+        await RunStreamingCommandAsync(cargoExe, installArgs, envPath, log, ct, priority, extraEnv).ConfigureAwait(false);
+    }
+
+    private static async Task InstallCargoTauriAsync(
+        string baseDir,
+        string mode,
+        CargoExecutionOptions? cargoOptions,
+        BiLogger? log,
+        CancellationToken ct)
+    {
+        var cargoExe = FindCargoExe(baseDir);
         if (string.IsNullOrEmpty(cargoExe))
         {
             throw new InvalidOperationException($"cargo.exe not found in PATH or {Path.Combine(baseDir, "rust")}; install & activate Rust first.");
         }
 
-        var args = new List<string> { "install", "tauri-cli" };
-        if (mode is "fix" or "update")
-        {
-            args.Add("--force");
-        }
-        var argStr = string.Join(' ', args);
-        log?.Invoke("CMD",
-            $"{cargoExe} {argStr} (compiling crates may take several minutes)",
-            $"{cargoExe} {argStr} (proses kompilasi mungkin memakan waktu beberapa menit)");
+        await RunCargoInstallAsync(cargoExe, "tauri-cli", mode, baseDir, cargoOptions, log, ct, forceOnUpdate: true).ConfigureAwait(false);
 
-        await RunStreamingCommandAsync(cargoExe, args, BuildMergedEnvPath(baseDir), log, ct).ConfigureAwait(false);
-
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var installedExe = Path.Combine(home, ".cargo", "bin", "cargo-tauri.exe");
+        var installedExe = Path.Combine(CargoBinDir(), "cargo-tauri.exe");
         log?.Invoke("OK", $"Tauri CLI installed at: {installedExe}", $"Tauri CLI selesai diinstal di: {installedExe}");
     }
 
@@ -1644,15 +1806,28 @@ public static partial class ToolsService
         IReadOnlyList<string> args,
         string? mergedPath,
         BiLogger? log,
-        CancellationToken ct)
+        CancellationToken ct,
+        ProcessPriorityClass? priorityClass = null,
+        IReadOnlyDictionary<string, string>? extraEnv = null)
     {
-        var startInfo = BuildStartInfo(exe, args, mergedPath, redirect: true);
+        var startInfo = BuildStartInfo(exe, args, mergedPath, redirect: true, extraEnv);
         using var proc = new Process { StartInfo = startInfo };
         try
         {
             if (!proc.Start())
             {
                 throw new InvalidOperationException($"Failed to start {Path.GetFileName(exe)}");
+            }
+            if (priorityClass.HasValue)
+            {
+                try
+                {
+                    proc.PriorityClass = priorityClass.Value;
+                }
+                catch
+                {
+                    // Best-effort: ignore if process already exited or OS disallows priority change.
+                }
             }
         }
         catch (Win32Exception)
@@ -1921,7 +2096,12 @@ public static partial class ToolsService
         return sb.ToString();
     }
 
-    private static ProcessStartInfo BuildStartInfo(string exe, IReadOnlyList<string> args, string? mergedPath, bool redirect)
+    private static ProcessStartInfo BuildStartInfo(
+        string exe,
+        IReadOnlyList<string> args,
+        string? mergedPath,
+        bool redirect,
+        IReadOnlyDictionary<string, string>? extraEnv = null)
     {
         var si = new ProcessStartInfo
         {
@@ -1933,6 +2113,16 @@ public static partial class ToolsService
         if (!string.IsNullOrEmpty(mergedPath))
         {
             si.Environment["PATH"] = mergedPath;
+        }
+        if (extraEnv is not null)
+        {
+            foreach (var kv in extraEnv)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key))
+                {
+                    si.Environment[kv.Key] = kv.Value;
+                }
+            }
         }
 
         var isBatch = exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase) ||

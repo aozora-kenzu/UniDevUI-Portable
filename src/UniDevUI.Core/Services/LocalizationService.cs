@@ -238,6 +238,16 @@ public sealed class LocalizationService : ObservableObject
     public string BtnEnableAccel => Pick("Enable Accelerator", "Aktifkan Percepatan");
     public string BtnDisableAccel => Pick("Disable Accelerator", "Matikan Percepatan");
 
+    public string CargoPerfTitle => Pick("CARGO / RUST BUILD PERFORMANCE", "PERFORMA BUILD CARGO / RUST");
+    public string CargoBinstallTitle => Pick("cargo-binstall (Prebuilt Binaries)", "cargo-binstall (Binary Siap Pakai)");
+    public string CargoBinstallInstalled => Pick("Installed — downloads prebuilt binaries when available", "Terpasang — mengunduh binary siap pakai jika tersedia");
+    public string CargoBinstallMissing => Pick("Not installed — Cargo compiles crates from source", "Belum terpasang — Cargo meng-compile crate dari source");
+    public string BtnInstallBinstall => Pick("Install cargo-binstall", "Pasang cargo-binstall");
+    public string BtnUpdateBinstall => Pick("Update", "Perbarui");
+    public string CargoPreferBinstallLabel => Pick("Prefer cargo-binstall before compiling from source", "Utamakan cargo-binstall sebelum compile dari source");
+    public string CargoLowPriorityLabel => Pick("Run Cargo compilation at BelowNormal CPU priority", "Jalankan kompilasi Cargo di prioritas CPU BelowNormal");
+    public string CargoBuildJobsLabel => Pick("Cargo compile thread limit (--jobs)", "Batas thread kompilasi Cargo (--jobs)");
+
     public string PkgMgrConfigTitle => Pick("Package Managers Activation & Install", "Aktivasi & Instalasi Package Manager");
     public string PkgMgrConfigSubtitle => Pick("Install missing CLI ecosystems or add to User PATH", "Pasang package manager yang belum terinstal atau aktifkan ke User PATH");
     public string CloseToTrayLabel => Pick("Close window to System Tray", "Tutup jendela ke System Tray");

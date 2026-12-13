@@ -57,7 +57,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var ver = asm.GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.5";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.6";
     }
 
     private volatile bool _disposed;
@@ -157,6 +157,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new(720, "12 hours"),
         new(1440, "24 hours"),
     ];
+
+    public IReadOnlyList<CargoBuildJobsOption> CargoBuildJobsOptions { get; }
 
     [ObservableProperty]
     private string _primaryTab = "runtimes"; // "runtimes" | "essentials"
@@ -261,6 +263,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private AutoCheckIntervalOption? _selectedAutoCheckInterval;
+
+    [ObservableProperty]
+    private CargoBuildJobsOption? _selectedCargoBuildJobs;
+
+    [ObservableProperty]
+    private bool _cargoPreferBinstall = true;
+
+    [ObservableProperty]
+    private bool _cargoLowPriority = true;
+
+    [ObservableProperty]
+    private bool _isCargoBinstallInstalled;
 
     [ObservableProperty]
     private string _logSearchQuery = string.Empty;
@@ -436,6 +450,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public string WingetAcceleratorStatusText => IsWingetAccelerated ? L.WingetAccelEnabled : L.WingetAccelDisabled;
     public string WingetAcceleratorButtonText => IsWingetAccelerated ? L.BtnDisableAccel : L.BtnEnableAccel;
+    public string CargoBinstallStatusText => IsCargoBinstallInstalled ? L.CargoBinstallInstalled : L.CargoBinstallMissing;
+    public string CargoBinstallButtonText => IsCargoBinstallInstalled ? L.BtnUpdateBinstall : L.BtnInstallBinstall;
     public bool CanCheckAppUpdate => !IsCheckingAppUpdate && !IsDownloadingAppUpdate;
     public bool CanDownloadAndRestartUpdate => HasAppUpdateAvailable && !IsCheckingAppUpdate && !IsDownloadingAppUpdate;
 
@@ -681,6 +697,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         var savedMinutes = _settings.EffectiveAutoCheckMinutes();
         _selectedAutoCheckInterval = AutoCheckIntervalOptions.FirstOrDefault(o => o.Minutes == savedMinutes)
             ?? AutoCheckIntervalOptions.First(o => o.Minutes == 360);
+        CargoBuildJobsOptions = BuildCargoBuildJobsOptions(_settings.CargoBuildJobs);
+        _selectedCargoBuildJobs = CargoBuildJobsOptions.FirstOrDefault(o => o.Jobs == _settings.CargoBuildJobs)
+            ?? CargoBuildJobsOptions[0];
+        _cargoPreferBinstall = _settings.CargoPreferBinstall;
+        _cargoLowPriority = _settings.CargoLowPriority;
         L.SetLanguage(_settings.Language);
         if (_settings.LastCheckUnix > 0)
         {
@@ -704,6 +725,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         IsAdmin = ToolsService.IsProcessElevated();
         RefreshWingetAcceleratorStatus();
+        RefreshCargoBinstallStatus();
         AppUpdateStatusText = L.IsIndonesian
             ? $"UniDevUI {DisplayVersion} siap"
             : $"UniDevUI {DisplayVersion} ready";
@@ -899,6 +921,31 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _settings.AutoCheckIntervalHours = Math.Max(0, value.Minutes / 60);
         SettingsService.Save(_settings);
         RestartBackgroundUpdateScheduler();
+    }
+
+    partial void OnSelectedCargoBuildJobsChanged(CargoBuildJobsOption? value)
+    {
+        if (value is null) return;
+        _settings.CargoBuildJobs = value.Jobs;
+        SettingsService.Save(_settings);
+    }
+
+    partial void OnCargoPreferBinstallChanged(bool value)
+    {
+        _settings.CargoPreferBinstall = value;
+        SettingsService.Save(_settings);
+    }
+
+    partial void OnCargoLowPriorityChanged(bool value)
+    {
+        _settings.CargoLowPriority = value;
+        SettingsService.Save(_settings);
+    }
+
+    partial void OnIsCargoBinstallInstalledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CargoBinstallStatusText));
+        OnPropertyChanged(nameof(CargoBinstallButtonText));
     }
 
     partial void OnLogSearchQueryChanged(string value) => RebuildFilteredLogs();
@@ -1267,6 +1314,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(QueueHeaderText));
         OnPropertyChanged(nameof(WingetAcceleratorStatusText));
         OnPropertyChanged(nameof(WingetAcceleratorButtonText));
+        OnPropertyChanged(nameof(CargoBinstallStatusText));
+        OnPropertyChanged(nameof(CargoBinstallButtonText));
         OnLanguageChanged?.Invoke();
     }
 
@@ -1274,6 +1323,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private async Task ReloadConfigsAsync()
     {
         ToolsService.InvalidateStatusCache();
+        RefreshWingetAcceleratorStatus();
+        RefreshCargoBinstallStatus();
         LoadConfigurations(initialLoad: false);
         await Task.WhenAll(
             RefreshRuntimeDashboardAsync(probeSizes: true),
@@ -1607,7 +1658,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                             "update",
                             OutputDirPath,
                             AppendLog,
-                            ct).ConfigureAwait(false);
+                            ct,
+                            CurrentCargoOptions()).ConfigureAwait(false);
                     }
                     ToolsService.InvalidateStatusCache();
                     ApplyOptimisticPackageMutation(captured.Manager, captured.PackageId, "update");
@@ -1850,6 +1902,80 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             IsWingetAccelerated = false;
         }
+    }
+
+    private CargoExecutionOptions CurrentCargoOptions() =>
+        CargoExecutionOptions.FromSettings(_settings);
+
+    private void RefreshCargoBinstallStatus()
+    {
+        try
+        {
+            IsCargoBinstallInstalled = !string.IsNullOrEmpty(ToolsService.FindCargoBinstallExe(OutputDirPath));
+        }
+        catch
+        {
+            IsCargoBinstallInstalled = false;
+        }
+    }
+
+    private static IReadOnlyList<CargoBuildJobsOption> BuildCargoBuildJobsOptions(int savedJobs)
+    {
+        var cpuCount = Math.Max(1, Environment.ProcessorCount);
+        var values = new SortedSet<int>();
+        for (var i = 1; i <= Math.Min(4, cpuCount); i++)
+        {
+            values.Add(i);
+        }
+        if (cpuCount > 4)
+        {
+            values.Add(Math.Max(1, cpuCount / 2));
+            values.Add(cpuCount - 1);
+            values.Add(cpuCount);
+        }
+        if (savedJobs > 0)
+        {
+            values.Add(Math.Clamp(savedJobs, 1, 64));
+        }
+
+        var list = new List<CargoBuildJobsOption>(values.Count + 1)
+        {
+            new(0, $"Auto ({cpuCount} threads)"),
+        };
+        foreach (var v in values)
+        {
+            var label = v == 1
+                ? "1 thread (Lowest CPU)"
+                : (v == cpuCount / 2 && cpuCount >= 4 ? $"{v} threads (Balanced)" : $"{v} threads");
+            list.Add(new CargoBuildJobsOption(v, label));
+        }
+        return list;
+    }
+
+    [RelayCommand]
+    private Task InstallCargoBinstallAsync()
+    {
+        var mode = IsCargoBinstallInstalled ? "update" : "install";
+        EnqueueOperation(
+            $"tool:cargo-binstall:{mode}",
+            "cargo-binstall",
+            CapitalizeMode(mode),
+            async (onProg, ct) =>
+            {
+                await ToolsService.InstallToolAsync(
+                    "cargo-binstall",
+                    mode,
+                    OutputDirPath,
+                    AppendLog,
+                    onProg,
+                    ct,
+                    cargoOptions: CurrentCargoOptions()).ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(RefreshCargoBinstallStatus);
+                return "runtime";
+            },
+            iconManager: "cargo",
+            iconId: "cargo-binstall");
+        return Task.CompletedTask;
     }
 
     [RelayCommand]
@@ -2434,7 +2560,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     mode,
                     OutputDirPath,
                     AppendLog,
-                    ct).ConfigureAwait(false);
+                    ct,
+                    CurrentCargoOptions()).ConfigureAwait(false);
                 ToolsService.InvalidateStatusCache();
                 AppendLog("OK", $"[{mgr}] {mode} {display} completed.", $"[{mgr}] {mode} {display} selesai.");
                 ApplyOptimisticPackageMutation(mgr, trimmedId, mode);
@@ -3088,7 +3215,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     AppendLog,
                     onProg,
                     ct,
-                    effectiveVariant).ConfigureAwait(false);
+                    effectiveVariant,
+                    CurrentCargoOptions()).ConfigureAwait(false);
                 AppendLog("OK", $"Tool {logLabel} ({mode}) finished.", $"Proses {mode} pada tool {logLabel} selesai.");
                 return "runtime";
             },
@@ -3278,6 +3406,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (env.WingetAvailable)
             {
                 (byId, byName, wingetRows) = await wingetListTask.ConfigureAwait(false);
+                WingetService.EnrichUnknownVersionsFromRegistry(wingetRows, regApps);
             }
 
             if (seq != Volatile.Read(ref _catalogVersion))
@@ -3483,7 +3612,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 PackageManagerHubService.ManagerWinget,
                 id,
                 r.Name,
-                r.Version.Trim(),
+                WingetService.CleanInstalledVersion(r.Version),
                 avail,
                 r.Source.Trim(),
                 string.Empty,

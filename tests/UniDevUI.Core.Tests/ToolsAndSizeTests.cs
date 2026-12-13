@@ -164,4 +164,23 @@ public sealed class ToolsAndSizeTests
         Assert.NotNull(match2026);
         Assert.StartsWith("18.", match2026!.InstallationVersion);
     }
+
+    [Fact]
+    public void CargoBinstallAndInstallArgBuildersRespectJobsAndMode()
+    {
+        var binstallInstall = ToolsService.BuildCargoBinstallArgs("tauri-cli", "install");
+        Assert.Equal(["--no-confirm", "--disable-strategies", "compile", "tauri-cli"], binstallInstall);
+
+        var binstallUpdate = ToolsService.BuildCargoBinstallArgs("tauri-cli", "update");
+        Assert.Equal(["--no-confirm", "--disable-strategies", "compile", "--force", "tauri-cli"], binstallUpdate);
+
+        var cargoAuto = ToolsService.BuildCargoInstallArgs("tauri-cli", "update", buildJobs: 0, forceOnUpdate: false);
+        Assert.Equal(["install", "tauri-cli"], cargoAuto);
+
+        var cargoLimited = ToolsService.BuildCargoInstallArgs("tauri-cli", "update", buildJobs: 2, forceOnUpdate: true);
+        Assert.Equal(["install", "tauri-cli", "--jobs", "2", "--force"], cargoLimited);
+
+        var cargoFix = ToolsService.BuildCargoInstallArgs("ripgrep", "fix", buildJobs: 99, forceOnUpdate: false);
+        Assert.Equal(["install", "ripgrep", "--jobs", "64", "--force"], cargoFix);
+    }
 }

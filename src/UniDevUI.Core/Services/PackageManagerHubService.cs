@@ -394,7 +394,8 @@ public static partial class PackageManagerHubService
         string mode,
         string baseDir,
         BiLogger? log,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        CargoExecutionOptions? cargoOptions = null)
     {
         var mgr = NormalizeManager(manager);
         var id = (pkgId ?? string.Empty).Trim();
@@ -467,7 +468,20 @@ public static partial class PackageManagerHubService
                     : ["install", "--upgrade", id, "--disable-pip-version-check"];
                 break;
             case ManagerCargo:
-                args = normMode == "uninstall" ? ["uninstall", id] : ["install", id];
+                if (normMode != "uninstall")
+                {
+                    await ToolsService.RunCargoInstallAsync(
+                        exe,
+                        id,
+                        normMode,
+                        baseDir,
+                        cargoOptions,
+                        log,
+                        ct,
+                        forceOnUpdate: false).ConfigureAwait(false);
+                    return;
+                }
+                args = ["uninstall", id];
                 break;
             case ManagerDotnet:
                 args = normMode switch

@@ -147,7 +147,7 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
     public bool HasSkippedBadge => !string.IsNullOrEmpty(SkippedVersion);
 
     public string VersionSummaryText => HasUpdate
-        ? $"v{InstalledVer}  →  v{AvailableVer}"
+        ? $"{(!string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : _l.BadgeUnknown)}  →  v{AvailableVer}"
         : (!string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : _l.BadgeUnknown);
 
     public string InstalledColText => !string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : "—";

@@ -2,7 +2,7 @@
 
 <img src="src/UniDevUI.App/Assets/appicon.png" alt="UniDevUI Logo" width="96" height="96" />
 
-<h1>UniDevUI v2 (v2.0.5)</h1>
+<h1>UniDevUI v2 (v2.0.6)</h1>
 
 <p><strong>Native Portable Windows Developer Runtimes, CLI Ecosystems &amp; App Manager</strong><br />
 Built with <strong>.NET 10</strong> + <strong>Avalonia UI 11</strong> &middot; Zero Edge / WebView2 Overhead &middot; Styled with Zed-Inspired Dark Dock UI &amp; Ioskeley Mono</p>
@@ -74,8 +74,10 @@ Install and switch portable language runtimes, bootstrap 10 CLI package managers
   Real-time parallel search across **Winget, Scoop, Chocolatey, npm, pnpm, Bun, uv, pip, Cargo, .NET Tool, and PSGallery (PS7)** ranked by relevance, plus selective row checkboxes (`Update All` / `Update Selected`) and update policies (*Skip Version*, *Pause 7 Days*, *Ignore / Winget Pin*).
 - **UAC Administrator Confirmation Guard**
   Automatically detects packages requiring UAC elevation (e.g., Chocolatey, VS Build Tools, elevated Winget installers) *before* downloading and prompts a clean modal dialog to **Restart as Administrator** seamlessly with single-instance handoff.
-- **Winget WinINet Accelerator & System Tray Updates**
-  One-click toggle for Winget's fast `wininet` downloader in `Configs`, configurable background check interval (`Off`, `15 min` to `24 hours`), dynamic amber tray icon badge + tooltip counter, and Windows desktop toast notifications when hidden in the tray.
+- **Winget WinINet Accelerator, Unknown-Version Recovery & System Tray Updates**
+  One-click toggle for Winget's fast `wininet` downloader in `Configs`, automatic executable version probing & `--include-unknown` retry for apps with empty Registry `DisplayVersion` (e.g., Sublime Text 4), configurable background check interval (`Off`, `15 min` to `24 hours`), dynamic amber tray icon badge + tooltip counter, and Windows desktop toast notifications when hidden in the tray.
+- **Cargo / Rust Build Acceleration & CPU Controls**
+  One-click `cargo-binstall` setup in `Configs` to download prebuilt Rust CLI binaries (with automatic fallback to `cargo install`), configurable parallel compile thread limit (`--jobs` / `CARGO_BUILD_JOBS`), and `BelowNormal` CPU priority so Windows stays responsive during source builds.
 - **100% Portable Multi-Tier App Icon Pipeline**
   Resolves icons in priority order: **Curated Bundled SVGs** → **Windows System Icons** (`DisplayIcon` / `InstallLocation` `.exe` / MSIX `AppxManifest.xml` for installed apps) → **Portable SVG Cache** (`data/icons/`) → **`icons.botsec.dev` (Iconify API + mirrors)** → **`Devolutions/UniGetUI`** → **Google Favicon Grabber** (real non-blocklisted `Homepage` domains, rejecting 16×16 globe placeholders) → **Bundled `fluent-color:apps-48` fallback**, with dark-theme SVG & Figma alpha-mask normalization.
 - **Smart Severity Logs & Portable Self-Updater**
@@ -96,7 +98,7 @@ Install and switch portable language runtimes, bootstrap 10 CLI package managers
 
 ## Portable Setup & Directory Layout
 
-Download either the standalone `UniDevUI.exe` or the portable `UniDevUI-v2.0.5-win-x64.zip` archive from the [Releases](https://github.com/aozora-kenzu/UniDevUI-Portable/releases) page (verified via `SHA256SUMS.txt` / `UniDevUI.exe.sha256`) and place `UniDevUI.exe` in any writable folder (e.g., `D:\Tools\UniDevUI\`).
+Download either the standalone `UniDevUI.exe` or the portable `UniDevUI-v2.0.6-win-x64-portable.zip` archive from the [Releases](https://github.com/aozora-kenzu/UniDevUI-Portable/releases) page (verified via `UniDevUI.exe.sha256` / `UniDevUI-v2.0.6-win-x64-portable.zip.sha256`) and place `UniDevUI.exe` in any writable folder (e.g., `D:\Tools\UniDevUI\`).
 
 On first launch, configs and icon caches are stored inside the portable `data/` directory alongside `UniDevUI.exe` (with automatic migration from legacy root `.conf` files):
 
@@ -113,7 +115,7 @@ UniDevUI/
 ```
 
 User-specific machine preferences and recovery backups are stored under `%APPDATA%\UniDevUI\`:
-- `settings.json` — UI language (`en`/`id`), output path, close-to-tray behavior, background check interval, window geometry
+- `settings.json` — UI language (`en`/`id`), output path, close-to-tray behavior, background check interval, Cargo build performance (`cargoBuildJobs`, `cargoPreferBinstall`, `cargoLowPriority`), window geometry
 - `size_cache.json` — cached package download sizes
 - `path_backup.json` — automatic HKCU User `PATH` backup for one-click restore
 
@@ -131,6 +133,7 @@ Runs Release unit tests and publishes a self-contained single-file executable to
 build.bat
 ```
 Optional flags:
+- `build.bat --no-pause` — skip interactive `pause` at the end (recommended for CI / scripted runs)
 - `build.bat --fd` — framework-dependent single-file build (smaller binary; requires .NET 10 Desktop Runtime)
 - `build.bat --no-test` — skip running unit tests before publishing
 
@@ -152,7 +155,7 @@ UniDevUI_v2/
 │   ├── UniDevUI.Core/         # Pure .NET 10 services: Archives, Winget/ConPTY, 11 PkgMgrs, System Icons, PATH, Configs, Updater, Notifications
 │   └── UniDevUI.App/          # Avalonia UI 11 MVVM desktop app, Zed theme resources, bundled Ioskeley Mono & SVG icons, TrayIcon
 ├── tests/
-│   └── UniDevUI.Core.Tests/   # Offline xUnit verification suite (66 tests: parsers, VS Build Tools, stderr classification, icons, updater, PATH)
+│   └── UniDevUI.Core.Tests/   # Offline xUnit verification suite (70 tests: parsers, Cargo options, Winget unknown-version, VS Build Tools, icons, updater, PATH)
 └── scripts/
     └── publish.ps1            # Single-file win-x64 release publisher + SHA-256 generator
 ```

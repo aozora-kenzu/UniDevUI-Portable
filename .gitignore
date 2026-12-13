@@ -14,3 +14,7 @@ dist/
 icon_cache/
 data/
 /*.zip
+*.db
+.env
+PLAN.md
+REVIEW.md

@@ -89,4 +89,47 @@ public sealed class SettingsServiceTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void CargoPerformanceSettingsDefaultNormalizeAndRoundTrip()
+    {
+        var def = SettingsService.DefaultSettings();
+        Assert.Equal(0, def.CargoBuildJobs);
+        Assert.True(def.CargoPreferBinstall);
+        Assert.True(def.CargoLowPriority);
+
+        var clampedHigh = SettingsService.Normalize(new AppSettings { CargoBuildJobs = 999, CargoPreferBinstall = false, CargoLowPriority = false });
+        Assert.Equal(64, clampedHigh.CargoBuildJobs);
+        Assert.False(clampedHigh.CargoPreferBinstall);
+        Assert.False(clampedHigh.CargoLowPriority);
+
+        var clampedNeg = SettingsService.Normalize(new AppSettings { CargoBuildJobs = -5 });
+        Assert.Equal(0, clampedNeg.CargoBuildJobs);
+
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-v2-cargo-set-");
+        try
+        {
+            var path = Path.Combine(tempDir.FullName, "settings.json");
+            SettingsService.Save(new AppSettings
+            {
+                CargoBuildJobs = 2,
+                CargoPreferBinstall = true,
+                CargoLowPriority = true,
+            }, path);
+
+            var loaded = SettingsService.Load(path);
+            Assert.Equal(2, loaded.CargoBuildJobs);
+            Assert.True(loaded.CargoPreferBinstall);
+            Assert.True(loaded.CargoLowPriority);
+
+            var opts = CargoExecutionOptions.FromSettings(loaded);
+            Assert.Equal(2, opts.BuildJobs);
+            Assert.True(opts.PreferBinstall);
+            Assert.True(opts.LowPriority);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
 }

@@ -8,6 +8,7 @@ using UniDevUI.Core.Services;
 namespace UniDevUI.App.ViewModels;
 
 public sealed record AutoCheckIntervalOption(int Minutes, string Label);
+public sealed record CargoBuildJobsOption(int Jobs, string Label);
 
 public sealed partial class QueueItemViewModel : ObservableObject
 {

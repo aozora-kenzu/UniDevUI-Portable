@@ -72,7 +72,7 @@ jobs:
           Write-Host "Smoke test (--self-test) passed."
 
           # Stage and package portable ZIP archive
-          $zipName = "UniDevUI-$tag-win-x64.zip"
+          $zipName = "UniDevUI-$tag-win-x64-portable.zip"
           $zipPath = "dist/win-x64/$zipName"
           $stageDir = 'dist/zip_stage'
           if (Test-Path -LiteralPath $stageDir) {
@@ -93,17 +93,16 @@ jobs:
             throw "Portable ZIP archive was not created at '$zipPath'."
           }
 
-          # Generate unified SHA256SUMS.txt covering both .exe and .zip (plus keep UniDevUI.exe.sha256)
-          $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          # Generate per-file SHA-256 checksum for the portable ZIP archive
           $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          $sumsContent = "$exeHash  UniDevUI.exe`n$zipHash  $zipName`n"
-          $sumsPath = 'dist/win-x64/SHA256SUMS.txt'
-          [System.IO.File]::WriteAllText($sumsPath, $sumsContent, $utf8NoBom)
+          $zipShaPath = "$zipPath.sha256"
+          [System.IO.File]::WriteAllText($zipShaPath, "$zipHash  $zipName`n", $utf8NoBom)
 
           Write-Host "Packaged: $zipPath"
-          Write-Host "Checksums written to $sumsPath"
+          Write-Host "ZIP checksum written to $zipShaPath"
           "zip_path=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
+          "zip_sha_path=$zipShaPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
 
       - name: Extract release notes from CHANGELOG.md
         id: changelog
@@ -166,7 +165,7 @@ jobs:
             throw "CHANGELOG.md headline for [$version] exceeds 80 characters ($($headline.Length) chars): '$headline'."
           }
 
-          # Build RELEASE_NOTES.md from everything after the headline line (no duplicate headline).
+          # Build RELEASE_NOTES.md with the validated headline followed by the release body.
           $bodyLines = New-Object System.Collections.Generic.List[string]
           for ($i = $headlineIdx + 1; $i -lt $sectionLines.Count; $i++) {
             $bodyLines.Add($sectionLines[$i])
@@ -183,7 +182,7 @@ jobs:
           }
 
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          $bodyText = ($bodyLines -join "`n") + "`n"
+          $bodyText = "**$headline**`n`n" + ($bodyLines -join "`n") + "`n"
           [System.IO.File]::WriteAllText('RELEASE_NOTES.md', $bodyText, $utf8NoBom)
 
           "headline=$headline" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding UTF8 -Append
@@ -192,13 +191,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: UniDevUI ${{ github.ref_name }} — ${{ steps.changelog.outputs.headline }}
+          name: UniDevUI - ${{ github.ref_name }}
           body_path: RELEASE_NOTES.md
           files: |
             dist/win-x64/UniDevUI.exe
             dist/win-x64/UniDevUI.exe.sha256
             ${{ steps.publish.outputs.zip_path }}
-            dist/win-x64/SHA256SUMS.txt
+            ${{ steps.publish.outputs.zip_sha_path }}
           draft: false
           prerelease: false
           generate_release_notes: false

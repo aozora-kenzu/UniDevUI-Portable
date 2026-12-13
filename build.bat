@@ -12,6 +12,7 @@ if errorlevel 1 (
 
 set "PUBLISH_ARGS=-SelfContained"
 set "RUN_TESTS=1"
+set "NO_PAUSE=0"
 
 :parse_args
 if "%~1"=="" goto done_args
@@ -19,6 +20,7 @@ if /I "%~1"=="--fd" set "PUBLISH_ARGS="
 if /I "%~1"=="--framework-dependent" set "PUBLISH_ARGS="
 if /I "%~1"=="--self-contained" set "PUBLISH_ARGS=-SelfContained"
 if /I "%~1"=="--no-test" set "RUN_TESTS=0"
+if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 shift
 goto parse_args
 :done_args
@@ -66,6 +68,11 @@ goto maybe_pause
 set "EXIT_CODE=0"
 
 :maybe_pause
+if "%NO_PAUSE%"=="1" exit /b %EXIT_CODE%
+if not "%EXIT_CODE%"=="0" (
+    pause
+    exit /b %EXIT_CODE%
+)
 echo %CMDCMDLINE% | find /I "%~f0" >nul
 if not errorlevel 1 pause
 exit /b %EXIT_CODE%

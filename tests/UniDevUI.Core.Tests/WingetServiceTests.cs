@@ -372,4 +372,88 @@ public sealed class WingetServiceTests
         Assert.True(ConPtyRunner.ShouldEmitThrottledProgress(nowSec: 0.21, lastPushSec: 0.05, percent: 20, downloaded: 200, total: 1000));
         Assert.True(ConPtyRunner.ShouldEmitThrottledProgress(nowSec: 0.22, lastPushSec: 0.21, percent: 100, downloaded: 1000, total: 1000));
     }
+
+    [Fact]
+    public void IsWingetUnknownVersionErrorDetects0x8A15002B()
+    {
+        Assert.True(WingetService.IsWingetUnknownVersionError(new WingetExitException(-1978335189, "winget exited with code -1978335189 (0x8A15002B)")));
+        Assert.True(WingetService.IsWingetUnknownVersionError(new InvalidOperationException("failed with 0x8a15002b")));
+        Assert.False(WingetService.IsWingetUnknownVersionError(new WingetExitException(-1978335212, "0x8A150014")));
+    }
+
+    [Fact]
+    public void EnrichUnknownVersionsFromRegistryResolvesSublimeTextAndSuppressesFalseUpdates()
+    {
+        // Case 1: Sublime Text 4 build 4215 installed, Winget reports Unknown -> Available 4.0.0.421500 (already latest!)
+        var upToDateRow = new WingetTableRow
+        {
+            Name = "Sublime Text",
+            Id = "SublimeHQ.SublimeText.4",
+            Version = "Unknown",
+            Available = "4.0.0.421500",
+            Source = "winget",
+        };
+        // Case 2: Sublime Text 4 build 4215 installed, newer build 4.0.0.421600 available (real update!)
+        var outdatedRow = new WingetTableRow
+        {
+            Name = "Sublime Text",
+            Id = "SublimeHQ.SublimeText.4",
+            Version = "Unknown",
+            Available = "4.0.0.421600",
+            Source = "winget",
+        };
+        // Case 3: Unmatched app with Unknown version must still clear literal "Unknown"
+        var unresolvableRow = new WingetTableRow
+        {
+            Name = "Mystery App",
+            Id = "Vendor.MysteryApp",
+            Version = "Unknown",
+            Available = "2.0.0",
+            Source = "winget",
+        };
+
+        var regApps = new List<RegistryAppEntry>
+        {
+            new("Sublime Text", string.Empty, "Sublime HQ Pty Ltd", "Sublime Text_is1", string.Empty, @"C:\Program Files\Sublime Text\"),
+        };
+
+        IEnumerable<string> FakeEnumExes(string dir) =>
+            string.Equals(dir.TrimEnd('\\'), @"C:\Program Files\Sublime Text", StringComparison.OrdinalIgnoreCase)
+                ?
+                [
+                    @"C:\Program Files\Sublime Text\crash_handler.exe",
+                    @"C:\Program Files\Sublime Text\plugin_host-3.14.exe",
+                    @"C:\Program Files\Sublime Text\subl.exe",
+                    @"C:\Program Files\Sublime Text\sublime_text.exe",
+                    @"C:\Program Files\Sublime Text\unins000.exe",
+                    @"C:\Program Files\Sublime Text\update_installer.exe",
+                ]
+                : [];
+
+        string? FakeReadVersion(string path) => Path.GetFileName(path).ToLowerInvariant() switch
+        {
+            "sublime_text.exe" => "4215",
+            "unins000.exe" => "51.1054.0.0",
+            _ => string.Empty,
+        };
+
+        WingetService.EnrichUnknownVersionsFromRegistry(
+            [upToDateRow, outdatedRow, unresolvableRow],
+            regApps,
+            fileVersionReader: FakeReadVersion,
+            fileExists: _ => false,
+            directoryExeEnumerator: FakeEnumExes);
+
+        // Up-to-date Sublime Text resolves real version and clears false update
+        Assert.Equal("4.0.0.421500", upToDateRow.Version);
+        Assert.Equal(string.Empty, upToDateRow.Available);
+
+        // Outdated Sublime Text resolves real version and preserves real update
+        Assert.Equal("4.0.0.421500", outdatedRow.Version);
+        Assert.Equal("4.0.0.421600", outdatedRow.Available);
+
+        // Unresolvable app clears literal "Unknown" so UI never renders "vUnknown"
+        Assert.Equal(string.Empty, unresolvableRow.Version);
+        Assert.Equal("2.0.0", unresolvableRow.Available);
+    }
 }

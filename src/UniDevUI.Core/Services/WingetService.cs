@@ -517,9 +517,35 @@ public static class WingetService
         var cmdLine = "winget " + string.Join(' ', args);
         log?.Invoke("CMD", cmdLine, cmdLine);
 
+        var sawUnknownVersionHint = false;
+        BiLogger wrappedLog = (level, en, idMsg) =>
+        {
+            if (!sawUnknownVersionHint &&
+                (en.Contains("--include-unknown", StringComparison.OrdinalIgnoreCase) ||
+                 en.Contains("version number cannot be determined", StringComparison.OrdinalIgnoreCase)))
+            {
+                sawUnknownVersionHint = true;
+            }
+            log?.Invoke(level, en, idMsg);
+        };
+
         try
         {
-            await ExecWingetActionAsync(exe, args, app.Name, expectedSize, log, onProgress, ct).ConfigureAwait(false);
+            await ExecWingetActionAsync(exe, args, app.Name, expectedSize, wrappedLog, onProgress, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (normMode == "update" && IsWingetUnknownVersionError(ex) && sawUnknownVersionHint)
+        {
+            var retryArgs = new List<string>(args);
+            if (!retryArgs.Contains("--include-unknown", StringComparer.OrdinalIgnoreCase))
+            {
+                retryArgs.Add("--include-unknown");
+            }
+            var retryCmd = "winget " + string.Join(' ', retryArgs);
+            log?.Invoke("WARN",
+                $"{app.Name} has an unknown installed version in Winget (0x8A15002B), retrying with --include-unknown...",
+                $"{app.Name} memiliki versi terpasang tidak terbaca di Winget (0x8A15002B), mencoba ulang dengan --include-unknown...");
+            log?.Invoke("CMD", retryCmd, retryCmd);
+            await ExecWingetActionAsync(exe, retryArgs, app.Name, expectedSize, log, onProgress, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (normMode == "update" && IsWingetNoInstalledMatchError(ex))
         {
@@ -629,6 +655,19 @@ public static class WingetService
         return upper.Contains("8A150014", StringComparison.Ordinal) ||
                upper.Contains("-1978335212", StringComparison.Ordinal) ||
                upper.Contains("2316632084", StringComparison.Ordinal);
+    }
+
+    public static bool IsWingetUnknownVersionError(Exception? ex)
+    {
+        if (ex is null) return false;
+        if (ex is WingetExitException wex && unchecked((uint)wex.ExitCode) == 0x8A15002B)
+        {
+            return true;
+        }
+        var upper = ex.Message.ToUpperInvariant();
+        return upper.Contains("8A15002B", StringComparison.Ordinal) ||
+               upper.Contains("-1978335189", StringComparison.Ordinal) ||
+               upper.Contains("2316632107", StringComparison.Ordinal);
     }
 
     public static List<WingetTableRow> ParseWingetTable(string? raw)
@@ -1339,6 +1378,356 @@ public static class WingetService
             return string.Empty;
         }
         return v;
+    }
+
+    /// <summary>
+    /// Resolves Winget rows whose ARP DisplayVersion is empty ("Unknown") by inspecting matching
+    /// Windows Registry entries and their primary executable's FileVersionInfo metadata.
+    /// Clears false-positive Available versions when the probed version is already up to date.
+    /// </summary>
+    public static void EnrichUnknownVersionsFromRegistry(
+        IReadOnlyList<WingetTableRow> rows,
+        IReadOnlyList<RegistryAppEntry> regApps,
+        Func<string, string?>? fileVersionReader = null,
+        Func<string, bool>? fileExists = null,
+        Func<string, IEnumerable<string>>? directoryExeEnumerator = null)
+    {
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        var readVer = fileVersionReader ?? ReadExeVersionDefault;
+        var exists = fileExists ?? File.Exists;
+        var enumExes = directoryExeEnumerator ?? EnumerateDirectoryExesDefault;
+
+        foreach (var row in rows)
+        {
+            var cleaned = CleanInstalledVersion(row.Version);
+            if (!string.IsNullOrEmpty(cleaned))
+            {
+                continue;
+            }
+
+            // Never leak literal "Unknown" or "-" into UI ViewModels.
+            row.Version = string.Empty;
+
+            if (regApps.Count == 0 || !IsManageableWingetId(row.Id))
+            {
+                continue;
+            }
+
+            var probe = new EssentialApp
+            {
+                Id = row.Id,
+                Name = row.Name,
+                WingetId = row.Id,
+                Source = row.Source,
+            };
+            var rule = BuildAliasRule(probe);
+
+            string resolvedRaw = string.Empty;
+            foreach (var entry in regApps)
+            {
+                if (!MatchesCandidateName(entry.DisplayName, entry.Publisher, row.Name, rule))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(entry.DisplayVersion))
+                {
+                    resolvedRaw = entry.DisplayVersion;
+                    break;
+                }
+
+                var exeVer = TryProbeRegistryEntryExeVersion(entry, row.Id, row.Name, readVer, exists, enumExes);
+                if (!string.IsNullOrEmpty(exeVer))
+                {
+                    resolvedRaw = exeVer;
+                    break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(resolvedRaw))
+            {
+                continue;
+            }
+
+            var normalized = NormalizeProbedVersionForWinget(row.Id, resolvedRaw, row.Available);
+            if (string.IsNullOrEmpty(normalized))
+            {
+                continue;
+            }
+
+            row.Version = normalized;
+            if (!string.IsNullOrWhiteSpace(row.Available) &&
+                PathManagerService.CompareSemver(normalized, row.Available) >= 0)
+            {
+                row.Available = string.Empty;
+            }
+        }
+    }
+
+    public static string NormalizeProbedVersionForWinget(string? wingetId, string? rawProbed, string? availableVer)
+    {
+        var v = CleanInstalledVersion(rawProbed);
+        if (string.IsNullOrEmpty(v))
+        {
+            return string.Empty;
+        }
+
+        if (v.StartsWith('v') || v.StartsWith('V'))
+        {
+            v = v[1..].Trim();
+        }
+        if (string.IsNullOrEmpty(v) || v == "0.0.0.0" || v == "0.0")
+        {
+            return string.Empty;
+        }
+
+        var id = (wingetId ?? string.Empty).Trim();
+        var avail = (availableVer ?? string.Empty).Trim();
+
+        // Handle pure integer build numbers (e.g. Sublime Text 4 sublime_text.exe reports "4215" while Winget uses "4.0.0.421500").
+        if (v.Length >= 3 && v.All(char.IsDigit))
+        {
+            if (string.Equals(id, "SublimeHQ.SublimeText.4", StringComparison.OrdinalIgnoreCase))
+            {
+                return $"4.0.0.{v}00";
+            }
+
+            if (!string.IsNullOrEmpty(avail))
+            {
+                var parts = avail.Split('.');
+                if (parts.Length >= 2)
+                {
+                    var last = parts[^1];
+                    if (last.All(char.IsDigit))
+                    {
+                        var prefix = string.Join('.', parts[..^1]);
+                        if (last.Length == v.Length + 2 && last.EndsWith("00", StringComparison.Ordinal))
+                        {
+                            return $"{prefix}.{v}00";
+                        }
+                        if (last.Length == v.Length)
+                        {
+                            return $"{prefix}.{v}";
+                        }
+                    }
+                }
+            }
+
+            return v;
+        }
+
+        // Reject non-version strings (must start with a digit).
+        if (!char.IsDigit(v[0]))
+        {
+            return string.Empty;
+        }
+
+        return v;
+    }
+
+    private static string TryProbeRegistryEntryExeVersion(
+        RegistryAppEntry entry,
+        string wingetId,
+        string appName,
+        Func<string, string?> readVer,
+        Func<string, bool> exists,
+        Func<string, IEnumerable<string>> enumExes)
+    {
+        var iconExe = ExtractIconExePath(entry.DisplayIcon);
+        if (!string.IsNullOrEmpty(iconExe) && exists(iconExe))
+        {
+            var v = CleanInstalledVersion(readVer(iconExe));
+            if (!string.IsNullOrEmpty(v) && v != "0.0.0.0")
+            {
+                return v;
+            }
+        }
+
+        var installLoc = (entry.InstallLocation ?? string.Empty).Trim().Trim('"');
+        if (string.IsNullOrEmpty(installLoc))
+        {
+            return string.Empty;
+        }
+
+        foreach (var candidateExe in SelectPrimaryExeCandidatesInDir(installLoc, wingetId, appName, entry.DisplayName, enumExes))
+        {
+            var v = CleanInstalledVersion(readVer(candidateExe));
+            if (!string.IsNullOrEmpty(v) && v != "0.0.0.0")
+            {
+                return v;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string ExtractIconExePath(string? displayIcon)
+    {
+        var raw = (displayIcon ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return string.Empty;
+        }
+        var comma = raw.LastIndexOf(',');
+        if (comma > 0)
+        {
+            raw = raw[..comma].Trim();
+        }
+        raw = raw.Trim('"').Trim();
+        if (!raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Empty;
+        }
+        var fileName = Path.GetFileName(raw);
+        return IsIgnoredHelperExeName(fileName) ? string.Empty : raw;
+    }
+
+    private static List<string> SelectPrimaryExeCandidatesInDir(
+        string installLocation,
+        string wingetId,
+        string appName,
+        string displayName,
+        Func<string, IEnumerable<string>> enumExes)
+    {
+        List<string> candidates;
+        try
+        {
+            candidates = enumExes(installLocation)
+                .Where(p => !string.IsNullOrWhiteSpace(p) &&
+                            p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                            !IsIgnoredHelperExeName(Path.GetFileName(p)))
+                .ToList();
+        }
+        catch
+        {
+            return [];
+        }
+
+        if (candidates.Count == 0)
+        {
+            return [];
+        }
+
+        var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddToken(string? s)
+        {
+            var norm = NormalizeAlphaNum(s);
+            if (norm.Length >= 3)
+            {
+                tokens.Add(norm);
+            }
+        }
+
+        AddToken(appName);
+        AddToken(displayName);
+        var idParts = (wingetId ?? string.Empty).Split('.', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in idParts)
+        {
+            AddToken(part);
+        }
+
+        var exactMatches = new List<string>();
+        var partialMatches = new List<string>();
+        foreach (var exePath in candidates)
+        {
+            var stem = NormalizeAlphaNum(Path.GetFileNameWithoutExtension(exePath));
+            if (string.IsNullOrEmpty(stem))
+            {
+                continue;
+            }
+            if (tokens.Contains(stem))
+            {
+                exactMatches.Add(exePath);
+            }
+            else if (tokens.Any(t => stem.Contains(t, StringComparison.OrdinalIgnoreCase) || t.Contains(stem, StringComparison.OrdinalIgnoreCase)))
+            {
+                partialMatches.Add(exePath);
+            }
+        }
+
+        if (exactMatches.Count > 0 || partialMatches.Count > 0)
+        {
+            exactMatches.AddRange(partialMatches);
+            return exactMatches;
+        }
+
+        return candidates.Count == 1 ? [candidates[0]] : [];
+    }
+
+    private static bool IsIgnoredHelperExeName(string? fileName)
+    {
+        var lower = (fileName ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(lower))
+        {
+            return true;
+        }
+        return lower.StartsWith("unins", StringComparison.Ordinal) ||
+               lower.StartsWith("uninstall", StringComparison.Ordinal) ||
+               lower.StartsWith("setup", StringComparison.Ordinal) ||
+               lower.StartsWith("update", StringComparison.Ordinal) ||
+               lower.StartsWith("crash", StringComparison.Ordinal) ||
+               lower.StartsWith("plugin_host", StringComparison.Ordinal) ||
+               lower.StartsWith("maint", StringComparison.Ordinal) ||
+               lower.StartsWith("elevat", StringComparison.Ordinal) ||
+               lower.Contains("uninstaller", StringComparison.Ordinal) ||
+               lower.Contains("updater", StringComparison.Ordinal);
+    }
+
+    private static string NormalizeAlphaNum(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static IEnumerable<string> EnumerateDirectoryExesDefault(string dir)
+    {
+        if (!Directory.Exists(dir))
+        {
+            return [];
+        }
+        return Directory.EnumerateFiles(dir, "*.exe", SearchOption.TopDirectoryOnly);
+    }
+
+    private static string? ReadExeVersionDefault(string exePath)
+    {
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(exePath);
+            var pv = CleanInstalledVersion(info.ProductVersion);
+            if (!string.IsNullOrEmpty(pv) && pv != "0.0.0.0")
+            {
+                return pv;
+            }
+            var fv = CleanInstalledVersion(info.FileVersion);
+            if (!string.IsNullOrEmpty(fv) && fv != "0.0.0.0")
+            {
+                return fv;
+            }
+            if (info.FileMajorPart > 0 || info.FileMinorPart > 0 || info.FileBuildPart > 0)
+            {
+                return $"{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}.{info.FilePrivatePart}";
+            }
+        }
+        catch
+        {
+            // Ignore unreadable PE metadata.
+        }
+        return null;
     }
 
     public static InstallMatch MatchInstalledEssential(

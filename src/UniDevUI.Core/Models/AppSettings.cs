@@ -55,4 +55,29 @@ public sealed class AppSettings
     [JsonPropertyName("windowHeight")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public double WindowHeight { get; set; }
+
+    [JsonPropertyName("cargoBuildJobs")]
+    public int CargoBuildJobs { get; set; }
+
+    [JsonPropertyName("cargoPreferBinstall")]
+    public bool CargoPreferBinstall { get; set; } = true;
+
+    [JsonPropertyName("cargoLowPriority")]
+    public bool CargoLowPriority { get; set; } = true;
+}
+
+public sealed record CargoExecutionOptions(
+    int BuildJobs = 0,
+    bool PreferBinstall = true,
+    bool LowPriority = true)
+{
+    public static CargoExecutionOptions Default { get; } = new();
+
+    public static CargoExecutionOptions FromSettings(AppSettings? settings) =>
+        settings is null
+            ? Default
+            : new CargoExecutionOptions(
+                BuildJobs: settings.CargoBuildJobs <= 0 ? 0 : Math.Clamp(settings.CargoBuildJobs, 1, 64),
+                PreferBinstall: settings.CargoPreferBinstall,
+                LowPriority: settings.CargoLowPriority);
 }

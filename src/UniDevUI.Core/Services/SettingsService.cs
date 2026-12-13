@@ -24,7 +24,10 @@ public static class SettingsService
         LastCheckUnix = 0,
         WindowMaximized = false,
         WindowWidth = 0,
-        WindowHeight = 0
+        WindowHeight = 0,
+        CargoBuildJobs = 0,
+        CargoPreferBinstall = true,
+        CargoLowPriority = true
     };
 
     public static AppSettings Normalize(AppSettings s)
@@ -67,6 +70,7 @@ public static class SettingsService
 
         var winW = s.WindowWidth > 0 ? Math.Clamp(s.WindowWidth, 1000, 7680) : 0;
         var winH = s.WindowHeight > 0 ? Math.Clamp(s.WindowHeight, 620, 4320) : 0;
+        var cargoJobs = s.CargoBuildJobs <= 0 ? 0 : Math.Clamp(s.CargoBuildJobs, 1, 64);
 
         return new AppSettings
         {
@@ -82,7 +86,10 @@ public static class SettingsService
             LastCheckUnix = s.LastCheckUnix,
             WindowMaximized = s.WindowMaximized,
             WindowWidth = winW,
-            WindowHeight = winH
+            WindowHeight = winH,
+            CargoBuildJobs = cargoJobs,
+            CargoPreferBinstall = s.CargoPreferBinstall,
+            CargoLowPriority = s.CargoLowPriority
         };
     }
 
