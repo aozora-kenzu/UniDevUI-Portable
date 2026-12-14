@@ -48,12 +48,12 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
         SourceGroup = sourceGroup;
         Id = id;
         Name = name;
-        Version = version;
+        Version = WingetService.CleanInstalledVersion(version);
         Source = source;
         Description = description;
         Installed = installed;
-        InstalledVer = installedVer;
-        AvailableVer = availableVer;
+        InstalledVer = WingetService.CleanInstalledVersion(installedVer);
+        AvailableVer = WingetService.CleanInstalledVersion(availableVer);
         HasUpdate = hasUpdate;
         MatchedBy = matchedBy;
         IconUrl = iconUrl;
@@ -119,7 +119,9 @@ public sealed partial class SearchResultItemViewModel : ObservableObject
     public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
     public bool HasSource => !string.IsNullOrWhiteSpace(Source);
 
-    public string VersionBadgeText => !string.IsNullOrWhiteSpace(Version) ? $"v{Version}" : "latest";
+    public string VersionBadgeText => !string.IsNullOrWhiteSpace(Version)
+        ? $"v{Version}"
+        : (string.Equals(Source, "msstore", StringComparison.OrdinalIgnoreCase) ? "Store" : "latest");
     public string InstalledBadgeText => HasUpdate
         ? $"{(!string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : _l.BadgeDetected)} → v{AvailableVer}"
         : (!string.IsNullOrEmpty(InstalledVer) ? $"v{InstalledVer}" : _l.BadgeDetected);

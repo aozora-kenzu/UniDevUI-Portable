@@ -13,7 +13,11 @@ public static class AtomicFileService
     /// <summary>
     /// Atomically writes text content via a unique staging temp file and File.Replace / File.Move.
     /// </summary>
-    public static void WriteAllTextAtomic(string path, string content, Encoding? encoding = null)
+    public static void WriteAllTextAtomic(
+        string path,
+        string content,
+        Encoding? encoding = null,
+        Action<string, string, string>? replaceAction = null)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -35,7 +39,14 @@ public static class AtomicFileService
                 var backupPath = $"{path}.bak";
                 try
                 {
-                    File.Replace(tmpPath, path, backupPath, ignoreMetadataErrors: true);
+                    if (replaceAction is not null)
+                    {
+                        replaceAction(tmpPath, path, backupPath);
+                    }
+                    else
+                    {
+                        File.Replace(tmpPath, path, backupPath, ignoreMetadataErrors: true);
+                    }
                 }
                 catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or UnauthorizedAccessException)
                 {

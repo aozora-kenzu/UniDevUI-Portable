@@ -770,9 +770,13 @@ public static class ArchiveService
         if (string.IsNullOrEmpty(sevenExe))
         {
             throw new InvalidOperationException(
-                $"Failed extracting .7z via SharpCompress and no pre-installed local 7z/7zr binary was found: {sharpErr?.Message}",
+                $"Failed extracting .7z via SharpCompress and no verified local 7z/7zr binary was found: {sharpErr?.Message}",
                 sharpErr);
         }
+
+        log?.Invoke("INFO",
+            $"Using verified 7-Zip fallback binary: {sevenExe}",
+            $"Menggunakan biner fallback 7-Zip terverifikasi: {sevenExe}");
 
         await ValidateSevenZipEntriesAsync(sevenExe, archivePath, destDir, ct).ConfigureAwait(false);
 
@@ -835,17 +839,43 @@ public static class ArchiveService
             throw new InvalidOperationException($"7z archive pre-scan failed (exit {listProc.ExitCode}): {listErr}");
         }
 
+        ValidateSevenZipListingOutput(listOut, destDir);
+    }
+
+    public static void ValidateSevenZipListingOutput(string listOut, string destDir)
+    {
+        if (string.IsNullOrWhiteSpace(listOut))
+        {
+            return;
+        }
+
         string? currentPath = null;
         var entryCount = 0;
         long totalDeclaredBytes = 0;
+        var inEntriesSection = false;
+
         foreach (var rawLine in listOut.Replace("\r\n", "\n").Split('\n'))
         {
             var line = rawLine.Trim();
+            if (!inEntriesSection)
+            {
+                if (line.Length >= 10 && line.All(c => c == '-'))
+                {
+                    inEntriesSection = true;
+                }
+                continue;
+            }
+
+            if (string.IsNullOrEmpty(line))
+            {
+                currentPath = null;
+                continue;
+            }
+
             if (line.StartsWith("Path = ", StringComparison.OrdinalIgnoreCase))
             {
                 var relPath = line["Path = ".Length..].Trim();
-                // Skip header line echoing archive file path itself
-                if (!string.IsNullOrEmpty(relPath) && !string.Equals(relPath, archivePath, StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(relPath))
                 {
                     if (++entryCount > MaxArchiveEntries)
                     {
@@ -889,7 +919,7 @@ public static class ArchiveService
         }
     }
 
-    private static string FindSevenZipBinary(string baseDir)
+    public static string FindSevenZipBinary(string baseDir, IReadOnlyList<string>? trustedSystemPaths = null)
     {
         var candidates = new List<string>();
         var sevenDir = Path.Combine(baseDir, "7zip");
@@ -898,41 +928,39 @@ public static class ArchiveService
             foreach (var sub in Directory.EnumerateDirectories(sevenDir))
             {
                 candidates.Add(Path.Combine(sub, "7zr.exe"));
+                candidates.Add(Path.Combine(sub, "7z.exe"));
             }
         }
         candidates.Add(Path.Combine(baseDir, "_cache", "7zr.exe"));
-        candidates.Add(@"C:\Program Files\7-Zip\7z.exe");
+
+        if (trustedSystemPaths is not null)
+        {
+            candidates.AddRange(trustedSystemPaths);
+        }
+        else
+        {
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            if (!string.IsNullOrWhiteSpace(pf))
+            {
+                candidates.Add(Path.Combine(pf, "7-Zip", "7z.exe"));
+                candidates.Add(Path.Combine(pf, "7-Zip", "7za.exe"));
+            }
+            if (!string.IsNullOrWhiteSpace(pf86))
+            {
+                candidates.Add(Path.Combine(pf86, "7-Zip", "7z.exe"));
+                candidates.Add(Path.Combine(pf86, "7-Zip", "7za.exe"));
+            }
+        }
 
         foreach (var cand in candidates)
         {
-            if (File.Exists(cand))
+            if (!string.IsNullOrWhiteSpace(cand) && File.Exists(cand))
             {
                 return cand;
             }
         }
 
-        foreach (var name in new[] { "7z.exe", "7za.exe", "7zr.exe" })
-        {
-            var found = FindInPath(name);
-            if (!string.IsNullOrEmpty(found))
-            {
-                return found;
-            }
-        }
-        return string.Empty;
-    }
-
-    private static string FindInPath(string fileName)
-    {
-        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        foreach (var dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var cand = Path.Combine(dir.Trim('"'), fileName);
-            if (File.Exists(cand))
-            {
-                return cand;
-            }
-        }
         return string.Empty;
     }
 

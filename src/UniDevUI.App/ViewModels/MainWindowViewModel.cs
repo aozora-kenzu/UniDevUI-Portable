@@ -57,7 +57,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         var ver = asm.GetName().Version;
-        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.6";
+        return ver is not null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "2.0.7";
     }
 
     private volatile bool _disposed;
@@ -631,7 +631,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public string DetailsIdSourceDisplay => SelectedPackageDetails is null
         ? string.Empty
         : $"{SelectedPackageDetails.Id}  ·  {SelectedPackageDetails.Manager.ToUpperInvariant()} ({SelectedPackageDetails.Source})";
-    public string DetailsVersionDisplay => SelectedPackageDetails is null ? string.Empty : $"v{SelectedPackageDetails.Version}";
+    public string DetailsVersionDisplay
+    {
+        get
+        {
+            if (SelectedPackageDetails is null) return string.Empty;
+            var clean = WingetService.CleanInstalledVersion(SelectedPackageDetails.Version);
+            if (!string.IsNullOrEmpty(clean)) return $"v{clean}";
+            return string.Equals(SelectedPackageDetails.Source, "msstore", StringComparison.OrdinalIgnoreCase)
+                ? "Store"
+                : "latest";
+        }
+    }
     public string DetailsPublisherDisplay => SelectedPackageDetails is null
         ? string.Empty
         : (!string.IsNullOrEmpty(SelectedPackageDetails.Publisher) ? SelectedPackageDetails.Publisher : SelectedPackageDetails.Author);
@@ -1898,9 +1909,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var status = WingetSettingsService.InspectStatus();
             IsWingetAccelerated = status.IsAccelerated;
         }
-        catch
+        catch (Exception ex)
         {
             IsWingetAccelerated = false;
+            AppendLog("WARN",
+                $"Failed reading Winget settings.json: {ex.Message}",
+                $"Gagal membaca settings.json Winget: {ex.Message}");
         }
     }
 
@@ -1913,9 +1927,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             IsCargoBinstallInstalled = !string.IsNullOrEmpty(ToolsService.FindCargoBinstallExe(OutputDirPath));
         }
-        catch
+        catch (Exception ex)
         {
             IsCargoBinstallInstalled = false;
+            AppendLog("WARN",
+                $"Failed probing cargo-binstall status: {ex.Message}",
+                $"Gagal memeriksa status cargo-binstall: {ex.Message}");
         }
     }
 

@@ -355,4 +355,187 @@ public sealed class ArchiveServiceTests
             ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
         }
     }
+
+    [Fact]
+    public void FindSevenZipBinaryIgnoresUntrustedPathExecutableAndPrefersTrustedDir()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-7zpath-");
+        var prevPath = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            var untrustedDir = Path.Combine(tempDir.FullName, "untrusted_path");
+            Directory.CreateDirectory(untrustedDir);
+            File.WriteAllText(Path.Combine(untrustedDir, "7z.exe"), "FAKE-UNTRUSTED");
+            Environment.SetEnvironmentVariable("PATH", untrustedDir + ";" + (prevPath ?? string.Empty));
+
+            var baseDir = Path.Combine(tempDir.FullName, "app_base");
+            Directory.CreateDirectory(baseDir);
+
+            // Must ignore untrusted 7z.exe on PATH when no trusted local or system binary exists
+            var missing = ArchiveService.FindSevenZipBinary(baseDir, trustedSystemPaths: []);
+            Assert.Equal(string.Empty, missing);
+
+            // Must pick verified local runtime binary under <baseDir>\7zip\<ver>\7zr.exe
+            var trusted7zDir = Path.Combine(baseDir, "7zip", "26.06");
+            Directory.CreateDirectory(trusted7zDir);
+            var trusted7zr = Path.Combine(trusted7zDir, "7zr.exe");
+            File.WriteAllText(trusted7zr, "TRUSTED-7ZR");
+
+            var resolved = ArchiveService.FindSevenZipBinary(baseDir, trustedSystemPaths: []);
+            Assert.Equal(trusted7zr, resolved);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", prevPath);
+            ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
+        }
+    }
+
+    [Fact]
+    public void ValidateSevenZipListingOutputParsesAfterSeparatorAndChecksArchiveNamedEntry()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-7zlist-");
+        try
+        {
+            var destDir = Path.Combine(tempDir.FullName, "extract");
+
+            // Entry with the exact same name as archivePath must still be parsed and validated after ----------
+            var safeListing = """
+                7-Zip 26.06 (x64) : Copyright (c) 1999-2026
+
+                Listing archive: C:\tmp\pkg.7z
+
+                --
+                Path = C:\tmp\pkg.7z
+                Type = 7z
+
+                ----------
+                Path = pkg.7z
+                Size = 1024
+
+                Path = bin\app.exe
+                Size = 2048
+                """;
+            ArchiveService.ValidateSevenZipListingOutput(safeListing, destDir);
+
+            // Entry with archive-like name + traversal after separator must be rejected (not skipped!)
+            var traversalListing = """
+                Listing archive: pkg.7z
+                Path = pkg.7z
+                ----------
+                Path = ..\evil.exe
+                Size = 64
+                """;
+            Assert.Throws<InvalidOperationException>(() =>
+                ArchiveService.ValidateSevenZipListingOutput(traversalListing, destDir));
+
+            // Symlink escaping destDir must be rejected
+            var symlinkEscapeListing = """
+                ----------
+                Path = bin\link.txt
+                Size = 0
+                Symbolic Link = ..\..\outside.txt
+                """;
+            Assert.Throws<InvalidOperationException>(() =>
+                ArchiveService.ValidateSevenZipListingOutput(symlinkEscapeListing, destDir));
+
+            // Oversized single entry must be rejected
+            var oversizedListing = $"""
+                ----------
+                Path = huge.bin
+                Size = {ArchiveService.MaxArchiveSingleFileBytes + 1}
+                """;
+            Assert.Throws<InvalidDataException>(() =>
+                ArchiveService.ValidateSevenZipListingOutput(oversizedListing, destDir));
+        }
+        finally
+        {
+            ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
+        }
+    }
+
+    [Fact]
+    public void AtomicFileServiceFallbackHandlesReplaceFailureAndCleansTempFiles()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-atomic-");
+        try
+        {
+            var target = Path.Combine(tempDir.FullName, "settings.json");
+            File.WriteAllText(target, "{\"v\":1}");
+
+            // Simulate File.Replace throwing IOException -> fallback to File.Move succeeds cleanly
+            AtomicFileService.WriteAllTextAtomic(
+                target,
+                "{\"v\":2}",
+                replaceAction: (_, _, _) => throw new IOException("Simulated replace lock"));
+
+            Assert.Equal("{\"v\":2}", File.ReadAllText(target));
+            Assert.Empty(Directory.GetFiles(tempDir.FullName, "*.tmp.*"));
+
+            // Simulate unrecoverable failure inside replaceAction -> temp file is cleaned up and original preserved
+            Assert.Throws<InvalidOperationException>(() =>
+                AtomicFileService.WriteAllTextAtomic(
+                    target,
+                    "{\"v\":3}",
+                    replaceAction: (_, _, _) => throw new InvalidOperationException("Simulated fatal error")));
+
+            Assert.Equal("{\"v\":2}", File.ReadAllText(target));
+            Assert.Empty(Directory.GetFiles(tempDir.FullName, "*.tmp.*"));
+        }
+        finally
+        {
+            ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
+        }
+    }
+
+    [Fact]
+    public void SelectUpdateExeEntryRequiresSingleRootUniDevUIExe()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("unidevui-upzip-");
+        try
+        {
+            string MakeZip(string name, params string[] entries)
+            {
+                var p = Path.Combine(tempDir.FullName, name);
+                using var fs = File.Create(p);
+                using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+                foreach (var e in entries)
+                {
+                    var item = zip.CreateEntry(e);
+                    using var s = item.Open();
+                    s.Write("MZ"u8);
+                }
+                return p;
+            }
+
+            // Valid single root UniDevUI.exe
+            using (var z = ZipFile.OpenRead(MakeZip("valid.zip", "UniDevUI.exe", "README.md", "LICENSE")))
+            {
+                var chosen = AppUpdaterService.SelectUpdateExeEntry(z);
+                Assert.Equal("UniDevUI.exe", chosen.FullName);
+            }
+
+            // Missing UniDevUI.exe (only another .exe) -> rejected
+            using (var z = ZipFile.OpenRead(MakeZip("wrong-exe.zip", "other.exe")))
+            {
+                Assert.Throws<InvalidDataException>(() => AppUpdaterService.SelectUpdateExeEntry(z));
+            }
+
+            // Multiple .exe entries -> rejected
+            using (var z = ZipFile.OpenRead(MakeZip("multi-exe.zip", "UniDevUI.exe", "helper.exe")))
+            {
+                Assert.Throws<InvalidDataException>(() => AppUpdaterService.SelectUpdateExeEntry(z));
+            }
+
+            // Nested UniDevUI.exe in subfolder -> rejected
+            using (var z = ZipFile.OpenRead(MakeZip("nested-exe.zip", "sub/UniDevUI.exe")))
+            {
+                Assert.Throws<InvalidDataException>(() => AppUpdaterService.SelectUpdateExeEntry(z));
+            }
+        }
+        finally
+        {
+            ArchiveService.DeleteDirectoryRobust(tempDir.FullName);
+        }
+    }
 }

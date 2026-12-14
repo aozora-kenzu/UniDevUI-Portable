@@ -456,4 +456,69 @@ public sealed class WingetServiceTests
         Assert.Equal(string.Empty, unresolvableRow.Version);
         Assert.Equal("2.0.0", unresolvableRow.Available);
     }
+
+    [Fact]
+    public void MsStoreUnknownVersionIsCleanedInShowAndSearchAnnotation()
+    {
+        var showSample = """
+            Found GitHub Copilot CLI [XPDC8MMRVCF73P]
+            Version: Unknown
+            Publisher: GitHub, Inc
+            License: http://gh.io/terms
+            Installer:
+              Installer Type: msstore
+            """;
+
+        var det = WingetService.ParseWingetShowOutput(showSample, "XPDC8MMRVCF73P", "msstore");
+        Assert.True(det.Loaded);
+        Assert.Equal(string.Empty, det.Version);
+        Assert.Equal("msstore", det.Source);
+
+        var searchRows = new List<WingetTableRow>
+        {
+            new()
+            {
+                Name = "GitHub Copilot CLI",
+                Id = "XPDC8MMRVCF73P",
+                Version = "Unknown",
+                Source = "msstore",
+            },
+        };
+        var annotated = WingetService.AnnotateSearchRowsInstalled(
+            searchRows,
+            new Dictionary<string, WingetTableRow>(StringComparer.OrdinalIgnoreCase),
+            [],
+            [],
+            new Dictionary<string, IgnoredApp>(StringComparer.OrdinalIgnoreCase));
+
+        var row = Assert.Single(annotated);
+        Assert.Equal(string.Empty, row.Version);
+    }
+
+    [Fact]
+    public async Task ConPtyRunnerEnforcesShortTimeoutAndTerminatesChild()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await ConPtyRunner.RunWithConPtyAsync(
+                    "TimeoutTest",
+                    0,
+                    null,
+                    null,
+                    "powershell.exe",
+                    ["-NoProfile", "-Command", "Start-Sleep -Seconds 30"],
+                    CancellationToken.None,
+                    timeout: TimeSpan.FromMilliseconds(700)));
+        }
+        catch (ConPtyLaunchException)
+        {
+            // Headless environments without ConPTY support cannot launch pseudo-consoles.
+        }
+    }
 }

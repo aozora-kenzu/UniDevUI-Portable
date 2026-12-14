@@ -93,6 +93,35 @@ public static class AppUpdaterService
             expectedSha256);
     }
 
+    /// <summary>
+    /// Selects the single root-level update executable from a downloaded release ZIP archive.
+    /// Rejects archives missing the expected executable, containing multiple .exe entries, or nesting it in a subdirectory.
+    /// </summary>
+    public static ZipArchiveEntry SelectUpdateExeEntry(ZipArchive archive, string expectedFileName = "UniDevUI.exe")
+    {
+        ArgumentNullException.ThrowIfNull(archive);
+        var exeEntries = archive.Entries
+            .Where(e => !string.IsNullOrEmpty(e.Name) && e.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (exeEntries.Count == 0)
+        {
+            throw new InvalidDataException($"Downloaded update ZIP does not contain {expectedFileName}.");
+        }
+        if (exeEntries.Count > 1)
+        {
+            throw new InvalidDataException("Downloaded update ZIP contains multiple .exe binaries.");
+        }
+
+        var entry = exeEntries[0];
+        var normalizedPath = entry.FullName.Replace('\\', '/').TrimStart('/');
+        if (!string.Equals(normalizedPath, expectedFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"Unexpected update executable path in ZIP: '{entry.FullName}' (expected root '{expectedFileName}').");
+        }
+        return entry;
+    }
+
     public static int CompareAppVersions(string currentVer, string latestVer)
     {
         var curCore = StripPrerelease(currentVer);
@@ -312,12 +341,7 @@ public static class AppUpdaterService
             if (downloadedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 using var archive = ZipFile.OpenRead(downloadedPath);
-                var exeEntry = archive.Entries.FirstOrDefault(e => e.Name.Equals("UniDevUI.exe", StringComparison.OrdinalIgnoreCase))
-                    ?? archive.Entries.FirstOrDefault(e => e.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
-                if (exeEntry is null)
-                {
-                    throw new InvalidDataException("Downloaded update ZIP does not contain an .exe binary.");
-                }
+                var exeEntry = SelectUpdateExeEntry(archive);
                 exeEntry.ExtractToFile(stagedExePath, overwrite: true);
             }
             else

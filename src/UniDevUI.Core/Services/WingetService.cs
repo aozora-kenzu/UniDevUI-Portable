@@ -1217,7 +1217,7 @@ public static class WingetService
 
             switch (key.ToLowerInvariant())
             {
-                case "version": det.Loaded = true; det.Version = val; break;
+                case "version": det.Loaded = true; det.Version = CleanInstalledVersion(val); break;
                 case "publisher": det.Loaded = true; det.Publisher = val; break;
                 case "publisher url": det.Loaded = true; det.PublisherUrl = val; break;
                 case "author": det.Loaded = true; det.Author = val; break;
@@ -1819,7 +1819,7 @@ public static class WingetService
             {
                 Name = srcRow.Name,
                 Id = srcRow.Id,
-                Version = srcRow.Version,
+                Version = CleanInstalledVersion(srcRow.Version),
                 Available = srcRow.Available,
                 Match = srcRow.Match,
                 Source = srcRow.Source,

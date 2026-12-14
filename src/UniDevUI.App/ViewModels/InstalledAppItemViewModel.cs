@@ -64,8 +64,8 @@ public sealed partial class InstalledAppItemViewModel : ObservableObject
         Manager = manager;
         Id = id;
         Name = name;
-        InstalledVer = installedVer;
-        AvailableVer = availableVer;
+        InstalledVer = WingetService.CleanInstalledVersion(installedVer);
+        AvailableVer = WingetService.CleanInstalledVersion(availableVer);
         Source = source;
         Description = description;
         HasUpdate = hasUpdate;
